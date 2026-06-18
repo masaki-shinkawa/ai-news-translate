@@ -1,0 +1,20 @@
+{
+  "name": "ai-news-translate",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "clasp:login": "clasp login",
+    "clasp:create": "clasp create --type webapp --rootDir dist",
+    "clasp:push": "npm run build && clasp push",
+    "clasp:deploy": "npm run build && clasp deploy"
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.0.6-alpha",
+    "@types/google-apps-script": "^1.0.100",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

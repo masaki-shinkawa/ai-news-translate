@@ -1,0 +1,11 @@
+[mcp_servers.context7]
+command = "npx.cmd"
+args = ["-y", "@upstash/context7-mcp"]
+enabled = true
+startup_timeout_sec = 20
+tool_timeout_sec = 60
+
+# Optional: set CONTEXT7_API_KEY in your shell and uncomment this block
+# for higher Context7 rate limits.
+# [mcp_servers.context7.env]
+# CONTEXT7_API_KEY = "your-api-key"
