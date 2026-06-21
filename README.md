@@ -109,6 +109,27 @@ Apps Script の Script Properties に次の値を設定します。
 - `UNPUBLISHED_ARTICLE_RETENTION_DAYS`
 - `TOPIC_MATCH_WINDOW_DAYS`
 - `TOPIC_MATCH_LIMIT`
+- `COLLECTION_MAX_RUNTIME_MS` (default: `90000`)
+- `COLLECTION_MAX_FEEDS_PER_RUN` (default: `5`)
+- `COLLECTION_MAX_ITEMS_PER_RUN` (default: `20`)
+
+`clasp push` does not upload `.env` values into Apps Script runtime configuration. Keep secrets in
+Apps Script Script Properties. Use `.env.example` only as the list of required keys, and do not
+commit `.env`.
+
+To sync local `.env` values into Script Properties, run:
+
+```bat
+npm.cmd run env:push
+```
+
+The first run creates `ENV_SYNC_TOKEN` in `.env` and bootstraps the same token into Script
+Properties through the deployed web app. The sync command does not print `.env` values. It only
+reports counts. To print synced key names without values:
+
+```bat
+node scripts/env-push.mjs --list-keys
+```
 
 ## Retention
 
@@ -176,4 +197,36 @@ Apps Script の Script Properties に次の値を設定します。
    npm run clasp:deploy
    ```
 
+   This updates the fixed web app deployment so the `/exec` URL stays stable:
+
+   ```text
+   https://script.google.com/macros/s/AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw/exec
+   ```
+
 The build step bundles server TypeScript to `dist/Code.js` and injects client CSS/TypeScript into `dist/index.html`.
+
+## Build and Deploy Checklist
+
+Use `npm.cmd` / `npx.cmd` on Windows PowerShell if script execution policy blocks `npm.ps1` or `npx.ps1`.
+
+Recommended one-command deploy:
+
+```bat
+scripts\deploy.cmd
+```
+
+Equivalent manual steps:
+
+```bat
+npm.cmd run verify
+npx.cmd clasp push --force
+npx.cmd clasp deploy --deploymentId AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw
+npx.cmd clasp deployments
+```
+
+Important checks:
+
+- `npm run verify` must run both TypeScript checks and the production client build.
+- `clasp push --force` is intentional because manifest changes can be skipped by normal push.
+- `clasp deployments` must show the fixed `/exec` deployment ID at the new version.
+- Verify the public `/exec` URL in a browser after deploy, not only the local `dist/index.html`.

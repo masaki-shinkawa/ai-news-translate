@@ -5,16 +5,23 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "verify": "npm run typecheck && npm run build",
     "watch": "node scripts/build.mjs --watch",
     "clasp:login": "clasp login",
     "clasp:create": "clasp create --type webapp --rootDir dist",
-    "clasp:push": "npm run build && clasp push",
-    "clasp:deploy": "npm run build && clasp deploy"
+    "clasp:push": "npm run verify && clasp push --force",
+    "clasp:deploy": "npm run verify && clasp push --force && clasp deploy --deploymentId AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw",
+    "env:push": "node scripts/env-push.mjs"
   },
   "devDependencies": {
     "@google/clasp": "^3.0.6-alpha",
     "@types/google-apps-script": "^1.0.100",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
   }
 }

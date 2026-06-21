@@ -2,4 +2,8 @@ node_modules/
 dist/
 .clasp.json
 .clasprc.json
+.env
+.env.local
+.env.*
+!.env.example
 *.log

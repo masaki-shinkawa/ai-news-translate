@@ -6,6 +6,24 @@ const root = process.cwd();
 const srcDir = path.join(root, "src");
 const distDir = path.join(root, "dist");
 const watch = process.argv.includes("--watch");
+const serverEntrypoints = [
+  "doGet",
+  "doPost",
+  "getInitialData",
+  "saveFeed",
+  "disableFeed",
+  "runCollectionBatch",
+  "runRetentionMaintenance",
+  "installTimeBasedTriggers",
+  "getTriggerStatus",
+  "listTopics",
+  "listFeeds",
+  "initializeDataStore",
+  "bootstrapEnvSyncToken",
+  "syncScriptPropertiesFromEnv",
+  "listScriptPropertyKeys",
+  "diagnoseScriptPropertyKeys"
+];
 
 async function cleanDist() {
   await rm(distDir, { recursive: true, force: true });
@@ -13,10 +31,10 @@ async function cleanDist() {
 }
 
 async function buildServer() {
-  await build({
+  const result = await build({
     entryPoints: [path.join(srcDir, "server", "Code.ts")],
     bundle: true,
-    outfile: path.join(distDir, "Code.js"),
+    write: false,
     platform: "browser",
     target: "es2020",
     format: "iife",
@@ -25,6 +43,13 @@ async function buildServer() {
       js: "var global = this;"
     }
   });
+  const wrappers = serverEntrypoints
+    .map(
+      (name) =>
+        `function ${name}() { return globalThis.AiNewsTranslateServer.${name}.apply(null, arguments); }`
+    )
+    .join("\n");
+  await writeFile(path.join(distDir, "Code.js"), `${result.outputFiles[0].text}\n${wrappers}\n`);
 }
 
 async function buildClient() {
@@ -32,19 +57,24 @@ async function buildClient() {
     readFile(path.join(srcDir, "client", "index.html"), "utf8"),
     readFile(path.join(srcDir, "client", "styles.css"), "utf8"),
     build({
-      entryPoints: [path.join(srcDir, "client", "index.ts")],
+      entryPoints: [path.join(srcDir, "client", "index.tsx")],
       bundle: true,
       write: false,
       platform: "browser",
       target: "es2020",
-      format: "iife"
+      format: "iife",
+      jsx: "automatic",
+      minify: true,
+      define: {
+        "process.env.NODE_ENV": '"production"'
+      }
     })
   ]);
 
   const js = clientJs.outputFiles[0].text;
   const rendered = html
-    .replace("<!-- styles -->", `<style>\n${css}\n</style>`)
-    .replace("<!-- scripts -->", `<script>\n${js}\n</script>`);
+    .replace("<!-- styles -->", () => `<style>\n${css}\n</style>`)
+    .replace("<!-- scripts -->", () => `<script>\n${js}\n</script>`);
 
   await writeFile(path.join(distDir, "index.html"), rendered);
 }
