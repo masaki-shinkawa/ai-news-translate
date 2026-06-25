@@ -19,6 +19,8 @@ AI関連技術情報をRSSから収集し、Webエンジニアが試せる実装
 - `CollectedArticles`: 収集記事
 - `TechTopics`: 技術トピック
 - `TopicSources`: 技術トピックと収集記事の紐づけ
+- `OpenAiCache`: OpenAI応答キャッシュ
+- `OpenAiUsage`: OpenAI呼び出し記録
 
 ### IDs
 
@@ -62,11 +64,13 @@ RSSフィード自体の取得に失敗しても、自動では無効化しな�
 
 ## Collection
 
-RSS収集バッチは1日1回実行する。RSSに残っている直近記事を毎回見て、未処理の正規URLだけを処理する。
+RSS収集バッチは10分ごとに実行する。RSSに残っている直近記事を毎回見て、未収集の正規URLだけを`pending`として保存する。RSS収集バッチでは記事本文取得とOpenAI API呼び出しを行わない。
+
+1回のデフォルト上限は管理フィード10件、収集記事候補100件、実行時間90秒とする。未取得時間が古い管理フィードを優先し、上限を超えた分は次回へ送る。
 
 収集記事は、タイトル、正規URL、公開日時、配信元、RSS summaryを保存する。リンク先本文は判定・要約に使うが保存しない。RSS summaryはHTMLタグを除去してプレーンテキスト化し、2,000文字まで保存する。
 
-本文取得に失敗しても、RSSのタイトル・summary・リンク先メタ情報だけで判定できる場合は処理する。情報不足の場合は公開技術トピックにしないが、収集記事としては残す。
+本文取得はAI処理バッチで行う。取得に失敗しても、RSSのタイトル・summary・URLをAIへ渡す。情報不足の場合は公開技術トピックにしないが、収集記事としては残す。
 
 ### CollectedArticle Fields
 
@@ -93,48 +97,40 @@ RSS収集バッチは1日1回実行する。RSSに残っている直近記事を
 
 サービス側の判定基準はカテゴリではなく、Webエンジニアが試せる実装入口があるかどうかに置く。対象分野の細かい選定は管理フィードの登録内容に委ねる。
 
-判定と技術要約生成は2段階にする。
+判定と技術要約生成は1回のOpenAI API呼び出しで行う。1回に5件の収集記事を渡し、各記事の候補判定と、候補記事の技術要約を同時に返させる。
 
-1. 軽量モデルで実装候補か判定し、既存技術トピックへの統合可否を見る
-2. 実装候補だけ技術要約を生成する
+AI処理バッチは10分ごとに実行する。AI処理待ち収集記事が5件未満なら何も処理しない。5件以上なら古い`createdAt`から最大20件を選び、5件ずつ最大4回呼び出す。1〜4件の端数を処理する日次バッチは設けない。
 
 OpenAI APIの応答はJSON形式で固定する。
 
-### Classifier Result
+### Batch Result
 
 ```json
 {
-  "isImplementationCandidate": true,
-  "candidateReason": "...",
-  "implementationEntry": "...",
-  "matchedTopicId": "uuid or null",
-  "topicMatchReason": "..."
+  "results": [
+    {
+      "articleId": "...",
+      "isImplementationCandidate": true,
+      "candidateReason": "...",
+      "title": "...",
+      "summary": "...",
+      "implementationIdea": "...",
+      "entryPoint": "...",
+      "cautions": "..."
+    }
+  ]
 }
 ```
 
-`matchedTopicId`があっても`topicMatchReason`が空なら、新規技術トピックとして扱う。
-
-### Summarizer Result
-
-```json
-{
-  "title": "...",
-  "summary": "...",
-  "implementationIdea": "...",
-  "entryPoint": "...",
-  "cautions": "..."
-}
-```
+各入力`articleId`を重複なく1回返す。非候補では要約項目を空文字にする。対応結果の欠落、重複、不正な候補要約はその収集記事だけをAI処理失敗として扱う。API呼び出し自体が失敗した場合は、対象5件すべてをAI処理失敗として扱う。
 
 `cautions`で特筆すべき注意点が見つからない場合は、「現時点で特筆すべき注意点は見つからない」と明記する。
 
-## Topic Matching
+## Topic Creation
 
-技術トピックは、Webエンジニアが試す実装入口ごとに分ける。
+実装候補と判定された1件の収集記事から、1件の技術トピックを作る。既存技術トピックへの自動統合は行わない。重複した内容の技術トピックが作られることは許容する。
 
-既存技術トピックへの統合判定では、直近30日以内、最大50件の技術トピックだけを候補にする。OpenAI APIに渡す既存トピック情報は、`topicId`, `title`, `summary`, `implementationIdea`, `entryPoint`に絞る。
-
-既存トピックに統合する場合、技術要約やタイトルは更新せず、出典リンクだけ追加する。
+既存の`merged`収集記事、複数出典を持つ技術トピック、`sourceCount > 1`のデータは移行せず、そのまま表示・保持する。
 
 技術トピック同士の関連関係は初期では持たせない。
 
@@ -180,6 +176,8 @@ OpenAI APIの応答はJSON形式で固定する。
 - `displayName`, `feedUrl`, `sourceType`, `enabled`を編集する
 - 管理フィードを無効化する
 - `lastFetchedAt`, `failureCount`, `lastFailureReason`を見る
+- RSS収集バッチを手動実行する
+- AI処理バッチを手動実行する
 
 追加・編集は保存ボタン方式にする。
 
@@ -193,7 +191,9 @@ Apps Scriptのデプロイ設定に加えて、アプリ内でもログインユ
 
 ## Retry and Failure Handling
 
-同じバッチ内ではリトライしない。OpenAI APIや本文取得が失敗した収集記事は、次回バッチで再試行する。再試行上限は3回とする。
+同じバッチ内ではリトライしない。AI呼び出しまたは個別のAI応答検証に失敗した収集記事は`pending`のまま次回バッチで再試行する。再試行上限は3回とし、上限に達した場合は`unpublished / ai_failed`として自動処理対象から外す。
+
+RSS収集バッチとAI処理バッチは共通のScript Lockを使用する。ロックを取得できないバッチはその回をスキップし、次の10分周期で再実行する。
 
 上限に達した場合は未公開理由を記録する。
 
@@ -201,8 +201,6 @@ Apps Scriptのデプロイ設定に加えて、アプリ内でもログインユ
 
 - `not_implementation_candidate`
 - `insufficient_information`
-- `duplicate_article`
-- `merged_into_topic`
 - `fetch_failed`
 - `ai_failed`
 
@@ -225,10 +223,20 @@ Apps Scriptのデプロイ設定に加えて、アプリ内でもログインユ
 Apps ScriptのScript Propertiesに設定を置く。
 
 - `OPENAI_API_KEY`
+- `OPENAI_MODEL_PROCESSOR`
 - `OPENAI_MODEL_CLASSIFIER`
 - `OPENAI_MODEL_SUMMARIZER`
 - `ALLOWED_EMAIL_DOMAIN`
 - `TOPIC_RETENTION_DAYS`
 - `UNPUBLISHED_ARTICLE_RETENTION_DAYS`
-- `TOPIC_MATCH_WINDOW_DAYS`
-- `TOPIC_MATCH_LIMIT`
+- `OPENAI_CACHE_RETENTION_DAYS`
+- `OPENAI_USAGE_RETENTION_DAYS`
+- `AI_RSS_SUMMARY_MAX_CHARS`
+- `AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS`
+- `OPENAI_PROCESSOR_MAX_TOKENS`
+- `COLLECTION_MAX_RUNTIME_MS`
+- `COLLECTION_MAX_FEEDS_PER_RUN`
+- `COLLECTION_MAX_ITEMS_PER_RUN`
+- `AI_PROCESSING_MAX_RUNTIME_MS`
+- `AI_BATCH_SIZE`
+- `AI_MAX_CALLS_PER_RUN`

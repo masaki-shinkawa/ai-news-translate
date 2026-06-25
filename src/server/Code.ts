@@ -1,5 +1,5 @@
 type SourceType = "official" | "media" | "community";
-type ArticleStatus = "published" | "unpublished" | "merged";
+type ArticleStatus = "pending" | "published" | "unpublished" | "merged";
 type UnpublishedReason =
   | "not_implementation_candidate"
   | "insufficient_information"
@@ -76,20 +76,41 @@ type FeedInput = {
   enabled?: boolean;
 };
 
-type ClassifierResult = {
-  isImplementationCandidate: boolean;
+type AiArticleResult = {
+  articleId: string;
+  isImplementationCandidate: boolean | null;
   candidateReason: string;
-  implementationEntry: string;
-  matchedTopicId: string | null;
-  topicMatchReason: string;
-};
-
-type SummarizerResult = {
   title: string;
   summary: string;
   implementationIdea: string;
   entryPoint: string;
   cautions: string;
+};
+
+type OpenAiCacheRow = {
+  cacheKey: string;
+  task: string;
+  model: string;
+  promptHash: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type OpenAiUsageRow = {
+  usageId: string;
+  task: string;
+  model: string;
+  cacheKey: string;
+  cacheHit: boolean;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  promptChars: number;
+  completionChars: number;
+  createdAt: string;
 };
 
 type ScriptPropertiesSyncResult = {
@@ -102,7 +123,9 @@ const SHEETS = {
   feeds: "Feeds",
   articles: "CollectedArticles",
   topics: "TechTopics",
-  sources: "TopicSources"
+  sources: "TopicSources",
+  openAiCache: "OpenAiCache",
+  openAiUsage: "OpenAiUsage"
 } as const;
 
 const HEADERS = {
@@ -161,42 +184,92 @@ const HEADERS = {
     "feedDisplayName",
     "isPrimary",
     "createdAt"
+  ],
+  [SHEETS.openAiCache]: [
+    "cacheKey",
+    "task",
+    "model",
+    "promptHash",
+    "content",
+    "createdAt",
+    "updatedAt"
+  ],
+  [SHEETS.openAiUsage]: [
+    "usageId",
+    "task",
+    "model",
+    "cacheKey",
+    "cacheHit",
+    "promptTokens",
+    "completionTokens",
+    "totalTokens",
+    "cachedTokens",
+    "reasoningTokens",
+    "promptChars",
+    "completionChars",
+    "createdAt"
   ]
 } as const;
 
 const DEFAULT_TOPIC_RETENTION_DAYS = 365;
 const DEFAULT_UNPUBLISHED_ARTICLE_RETENTION_DAYS = 90;
-const DEFAULT_TOPIC_MATCH_WINDOW_DAYS = 30;
-const DEFAULT_TOPIC_MATCH_LIMIT = 50;
+const DEFAULT_OPENAI_CACHE_RETENTION_DAYS = 30;
+const DEFAULT_OPENAI_USAGE_RETENTION_DAYS = 180;
 const MAX_RSS_SUMMARY_LENGTH = 2000;
+const DEFAULT_AI_RSS_SUMMARY_MAX_CHARS = 1200;
+const DEFAULT_AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS = 10000;
+const DEFAULT_OPENAI_PROCESSOR_MAX_TOKENS = 4500;
 const MAX_RETRY_COUNT = 3;
 const DEFAULT_COLLECTION_MAX_RUNTIME_MS = 90 * 1000;
-const DEFAULT_COLLECTION_MAX_FEEDS_PER_RUN = 5;
-const DEFAULT_COLLECTION_MAX_ITEMS_PER_RUN = 20;
+const DEFAULT_COLLECTION_MAX_FEEDS_PER_RUN = 10;
+const DEFAULT_COLLECTION_MAX_ITEMS_PER_RUN = 100;
+const DEFAULT_AI_PROCESSING_MAX_RUNTIME_MS = 5 * 60 * 1000;
+const DEFAULT_AI_BATCH_SIZE = 5;
+const DEFAULT_AI_MAX_CALLS_PER_RUN = 4;
+const LOCK_WAIT_MS = 1000;
 const ENV_SYNC_TOKEN_PROPERTY = "ENV_SYNC_TOKEN";
 const SYNCABLE_SCRIPT_PROPERTIES = [
   "OPENAI_API_KEY",
+  "OPENAI_MODEL_PROCESSOR",
   "OPENAI_MODEL_CLASSIFIER",
   "OPENAI_MODEL_SUMMARIZER",
   "ALLOWED_EMAIL_DOMAIN",
   "TOPIC_RETENTION_DAYS",
   "UNPUBLISHED_ARTICLE_RETENTION_DAYS",
-  "TOPIC_MATCH_WINDOW_DAYS",
-  "TOPIC_MATCH_LIMIT",
+  "OPENAI_CACHE_RETENTION_DAYS",
+  "OPENAI_USAGE_RETENTION_DAYS",
+  "AI_RSS_SUMMARY_MAX_CHARS",
+  "AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS",
+  "OPENAI_PROCESSOR_MAX_TOKENS",
   "COLLECTION_MAX_RUNTIME_MS",
   "COLLECTION_MAX_FEEDS_PER_RUN",
-  "COLLECTION_MAX_ITEMS_PER_RUN"
+  "COLLECTION_MAX_ITEMS_PER_RUN",
+  "AI_PROCESSING_MAX_RUNTIME_MS",
+  "AI_BATCH_SIZE",
+  "AI_MAX_CALLS_PER_RUN"
 ];
 
-type CollectionBatchResult = {
-  processed: number;
-  published: number;
-  merged: number;
-  failed: number;
+type FeedCollectionBatchResult = {
+  collected: number;
+  skippedDuplicates: number;
+  failedFeeds: number;
   checkedFeeds: number;
   checkedItems: number;
   stoppedEarly: boolean;
   stopReason: string;
+  lockSkipped: boolean;
+};
+
+type AiProcessingBatchResult = {
+  processed: number;
+  published: number;
+  unpublished: number;
+  failed: number;
+  calls: number;
+  pending: number;
+  stoppedEarly: boolean;
+  stopReason: string;
+  lockSkipped: boolean;
 };
 
 function doGet(): GoogleAppsScript.HTML.HtmlOutput {
@@ -305,25 +378,47 @@ function disableFeed(feedId: string): FeedRow {
   return updated;
 }
 
-function runCollectionBatch(): CollectionBatchResult {
+function runFeedCollectionBatch(): FeedCollectionBatchResult {
   assertAuthorized({ allowEffectiveUser: true });
+  const lock = LockService.getScriptLock();
+  const result: FeedCollectionBatchResult = {
+    collected: 0,
+    skippedDuplicates: 0,
+    failedFeeds: 0,
+    checkedFeeds: 0,
+    checkedItems: 0,
+    stoppedEarly: false,
+    stopReason: "",
+    lockSkipped: false
+  };
+
+  if (!lock.tryLock(LOCK_WAIT_MS)) {
+    result.lockSkipped = true;
+    result.stopReason = "別のバッチが実行中のためスキップしました。";
+    return result;
+  }
+
+  try {
+    return runFeedCollectionBatchLocked(result);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runCollectionBatch(): FeedCollectionBatchResult {
+  return runFeedCollectionBatch();
+}
+
+function runFeedCollectionBatchLocked(result: FeedCollectionBatchResult): FeedCollectionBatchResult {
   const startedAt = Date.now();
   const maxRuntimeMs = getNumberProperty("COLLECTION_MAX_RUNTIME_MS", DEFAULT_COLLECTION_MAX_RUNTIME_MS);
   const maxFeeds = getNumberProperty("COLLECTION_MAX_FEEDS_PER_RUN", DEFAULT_COLLECTION_MAX_FEEDS_PER_RUN);
   const maxItems = getNumberProperty("COLLECTION_MAX_ITEMS_PER_RUN", DEFAULT_COLLECTION_MAX_ITEMS_PER_RUN);
   const feedsTable = tableFor<FeedRow>(SHEETS.feeds);
   const feeds = feedsTable.readAll().filter((feed) => feed.enabled).sort(compareFeedsForCollection);
+  const articleTable = tableFor<CollectedArticleRow>(SHEETS.articles);
+  const existingArticleIds = new Set(articleTable.readAll().map((article) => article.articleId));
   const seenArticleIds = new Set<string>();
-  const result: CollectionBatchResult = {
-    processed: 0,
-    published: 0,
-    merged: 0,
-    failed: 0,
-    checkedFeeds: 0,
-    checkedItems: 0,
-    stoppedEarly: false,
-    stopReason: ""
-  };
 
   for (const feed of feeds) {
     if (result.checkedFeeds >= maxFeeds) {
@@ -352,11 +447,9 @@ function runCollectionBatch(): CollectionBatchResult {
         }
 
         result.checkedItems += 1;
-        const processed = processFeedItem(feed, item, seenArticleIds);
-        result.processed += processed.processed;
-        result.published += processed.published;
-        result.merged += processed.merged;
-        result.failed += processed.failed;
+        const collected = collectFeedItem(feed, item, articleTable, existingArticleIds, seenArticleIds);
+        result.collected += collected.collected;
+        result.skippedDuplicates += collected.skippedDuplicates;
       }
 
       feedsTable.updateByKey("feedId", feed.feedId, {
@@ -373,7 +466,7 @@ function runCollectionBatch(): CollectionBatchResult {
         break;
       }
     } catch (error) {
-      result.failed += 1;
+      result.failedFeeds += 1;
       feedsTable.updateByKey("feedId", feed.feedId, {
         ...feed,
         failureCount: Number(feed.failureCount || 0) + 1,
@@ -390,7 +483,7 @@ function isCollectionTimeLimitReached(startedAt: number, maxRuntimeMs: number): 
   return Date.now() - startedAt >= maxRuntimeMs;
 }
 
-function stopCollection(result: CollectionBatchResult, reason: string): void {
+function stopCollection(result: FeedCollectionBatchResult, reason: string): void {
   result.stoppedEarly = true;
   result.stopReason = reason;
 }
@@ -415,18 +508,156 @@ function collectionSortTime(value: string): number {
   return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
 }
 
-function runRetentionMaintenance(): { deletedTopics: number; deletedArticles: number; deletedSources: number } {
+function runAiProcessingBatch(): AiProcessingBatchResult {
+  assertAuthorized({ allowEffectiveUser: true });
+  const lock = LockService.getScriptLock();
+  const result: AiProcessingBatchResult = {
+    processed: 0,
+    published: 0,
+    unpublished: 0,
+    failed: 0,
+    calls: 0,
+    pending: 0,
+    stoppedEarly: false,
+    stopReason: "",
+    lockSkipped: false
+  };
+
+  if (!lock.tryLock(LOCK_WAIT_MS)) {
+    result.lockSkipped = true;
+    result.stopReason = "別のバッチが実行中のためスキップしました。";
+    return result;
+  }
+
+  try {
+    return runAiProcessingBatchLocked(result);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runAiProcessingBatchLocked(result: AiProcessingBatchResult): AiProcessingBatchResult {
+  const startedAt = Date.now();
+  const maxRuntimeMs = getNumberProperty("AI_PROCESSING_MAX_RUNTIME_MS", DEFAULT_AI_PROCESSING_MAX_RUNTIME_MS);
+  const batchSize = Math.max(1, Math.floor(getNumberProperty("AI_BATCH_SIZE", DEFAULT_AI_BATCH_SIZE)));
+  const maxCalls = Math.max(1, Math.floor(getNumberProperty("AI_MAX_CALLS_PER_RUN", DEFAULT_AI_MAX_CALLS_PER_RUN)));
+  const articleTable = tableFor<CollectedArticleRow>(SHEETS.articles);
+  const candidates = articleTable
+    .readAll()
+    .filter(isAiProcessingCandidate)
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const processableCount = Math.min(
+    Math.floor(candidates.length / batchSize) * batchSize,
+    batchSize * maxCalls
+  );
+  const articles = candidates.slice(0, processableCount);
+  result.pending = candidates.length;
+
+  if (articles.length < batchSize) {
+    result.stopReason = `AI処理待ちが${batchSize}件未満のため処理しませんでした。`;
+    return result;
+  }
+
+  for (let offset = 0; offset < articles.length; offset += batchSize) {
+    if (Date.now() - startedAt >= maxRuntimeMs) {
+      result.stoppedEarly = true;
+      result.stopReason = "AI処理の実行時間上限に到達しました。";
+      break;
+    }
+
+    const batch = articles.slice(offset, offset + batchSize);
+    const inputs = batch.map((article) => ({
+      article,
+      articleText: fetchArticleTextSafely(article.canonicalUrl)
+    }));
+
+    result.calls += 1;
+    try {
+      const aiResults = processArticleBatch(inputs);
+      batch.forEach((article) => {
+        const matches = aiResults.filter((candidate) => candidate.articleId === article.articleId);
+
+        if (matches.length !== 1 || !isValidAiArticleResult(matches[0])) {
+          markAiProcessingFailure(articleTable, article, "AI応答に対応する有効な結果がありません。");
+          result.failed += 1;
+          result.processed += 1;
+          return;
+        }
+
+        const aiResult = matches[0];
+
+        if (!aiResult.isImplementationCandidate) {
+          saveArticleState(articleTable, article, {
+            status: "unpublished",
+            unpublishedReason: inputs.find((input) => input.article.articleId === article.articleId)?.articleText
+              ? "not_implementation_candidate"
+              : "insufficient_information",
+            failureCount: 0,
+            lastFailureReason: "",
+            candidateReason: aiResult.candidateReason,
+            implementationEntry: aiResult.entryPoint
+          });
+          result.unpublished += 1;
+          result.processed += 1;
+          return;
+        }
+
+        createTopic(article, aiResult);
+        saveArticleState(articleTable, article, {
+          status: "published",
+          unpublishedReason: "",
+          failureCount: 0,
+          lastFailureReason: "",
+          candidateReason: aiResult.candidateReason,
+          implementationEntry: aiResult.entryPoint
+        });
+        result.published += 1;
+        result.processed += 1;
+      });
+    } catch (error) {
+      batch.forEach((article) => {
+        markAiProcessingFailure(articleTable, article, errorMessage(error));
+        result.failed += 1;
+        result.processed += 1;
+      });
+    }
+  }
+
+  result.pending = articleTable.readAll().filter(isAiProcessingCandidate).length;
+  return result;
+}
+
+function isAiProcessingCandidate(article: CollectedArticleRow): boolean {
+  return article.status === "pending" ||
+    (article.status === "unpublished" &&
+      article.failureCount < MAX_RETRY_COUNT &&
+      ["fetch_failed", "ai_failed"].includes(article.unpublishedReason));
+}
+
+function runRetentionMaintenance(): {
+  deletedTopics: number;
+  deletedArticles: number;
+  deletedSources: number;
+  deletedOpenAiCacheRows: number;
+  deletedOpenAiUsageRows: number;
+} {
   assertAuthorized({ allowEffectiveUser: true });
   const topicRetention = getNumberProperty("TOPIC_RETENTION_DAYS", DEFAULT_TOPIC_RETENTION_DAYS);
   const unpublishedRetention = getNumberProperty(
     "UNPUBLISHED_ARTICLE_RETENTION_DAYS",
     DEFAULT_UNPUBLISHED_ARTICLE_RETENTION_DAYS
   );
+  const openAiCacheRetention = getNumberProperty("OPENAI_CACHE_RETENTION_DAYS", DEFAULT_OPENAI_CACHE_RETENTION_DAYS);
+  const openAiUsageRetention = getNumberProperty("OPENAI_USAGE_RETENTION_DAYS", DEFAULT_OPENAI_USAGE_RETENTION_DAYS);
   const topicCutoff = addDays(new Date(), -topicRetention).toISOString();
   const articleCutoff = addDays(new Date(), -unpublishedRetention).toISOString();
+  const openAiCacheCutoff = addDays(new Date(), -openAiCacheRetention).toISOString();
+  const openAiUsageCutoff = addDays(new Date(), -openAiUsageRetention).toISOString();
   const topicTable = tableFor<TechTopicRow>(SHEETS.topics);
   const sourceTable = tableFor<TopicSourceRow>(SHEETS.sources);
   const articleTable = tableFor<CollectedArticleRow>(SHEETS.articles);
+  const openAiCacheTable = tableFor<OpenAiCacheRow>(SHEETS.openAiCache);
+  const openAiUsageTable = tableFor<OpenAiUsageRow>(SHEETS.openAiUsage);
   const oldTopics = topicTable.readAll().filter((topic) => topic.topicDate && topic.topicDate < topicCutoff);
   const oldTopicIds = new Set(oldTopics.map((topic) => topic.topicId));
   const oldSources = sourceTable.readAll().filter((source) => oldTopicIds.has(source.topicId));
@@ -438,24 +669,42 @@ function runRetentionMaintenance(): { deletedTopics: number; deletedArticles: nu
         oldSourceArticleIds.has(article.articleId) ||
         (article.status === "unpublished" && article.updatedAt && article.updatedAt < articleCutoff)
     );
+  const oldOpenAiCacheRows = openAiCacheTable.readAll().filter((row) => row.updatedAt && row.updatedAt < openAiCacheCutoff);
+  const oldOpenAiUsageRows = openAiUsageTable.readAll().filter((row) => row.createdAt && row.createdAt < openAiUsageCutoff);
 
   oldTopics.forEach((topic) => topicTable.deleteByKey("topicId", topic.topicId));
   oldSources.forEach((source) => sourceTable.deleteByCompositeKey(["topicId", "articleId"], [source.topicId, source.articleId]));
   oldArticles.forEach((article) => articleTable.deleteByKey("articleId", article.articleId));
+  oldOpenAiCacheRows.forEach((row) => openAiCacheTable.deleteByKey("cacheKey", row.cacheKey));
+  oldOpenAiUsageRows.forEach((row) => openAiUsageTable.deleteByKey("usageId", row.usageId));
 
   return {
     deletedTopics: oldTopics.length,
     deletedArticles: oldArticles.length,
-    deletedSources: oldSources.length
+    deletedSources: oldSources.length,
+    deletedOpenAiCacheRows: oldOpenAiCacheRows.length,
+    deletedOpenAiUsageRows: oldOpenAiUsageRows.length
   };
 }
 
-function installTimeBasedTriggers(): { collection: string; retention: string } {
+function installTimeBasedTriggers(): { collection: string; aiProcessing: string; retention: string } {
   assertAuthorized();
-  const existingHandlers = new Set(ScriptApp.getProjectTriggers().map((trigger) => trigger.getHandlerFunction()));
+  const triggers = ScriptApp.getProjectTriggers();
 
-  if (!existingHandlers.has("runCollectionBatch")) {
-    ScriptApp.newTrigger("runCollectionBatch").timeBased().everyDays(1).atHour(8).create();
+  triggers
+    .filter((trigger) => trigger.getHandlerFunction() === "runCollectionBatch")
+    .forEach((trigger) => ScriptApp.deleteTrigger(trigger));
+
+  const existingHandlers = new Set(
+    ScriptApp.getProjectTriggers().map((trigger) => trigger.getHandlerFunction())
+  );
+
+  if (!existingHandlers.has("runFeedCollectionBatch")) {
+    ScriptApp.newTrigger("runFeedCollectionBatch").timeBased().everyMinutes(10).create();
+  }
+
+  if (!existingHandlers.has("runAiProcessingBatch")) {
+    ScriptApp.newTrigger("runAiProcessingBatch").timeBased().everyMinutes(10).create();
   }
 
   if (!existingHandlers.has("runRetentionMaintenance")) {
@@ -463,17 +712,23 @@ function installTimeBasedTriggers(): { collection: string; retention: string } {
   }
 
   return {
-    collection: "収集: 毎日 08:00",
+    collection: "RSS収集: 10分ごと",
+    aiProcessing: "AI処理: 10分ごと",
     retention: "保持期間メンテナンス: 日曜 09:00"
   };
 }
 
-function getTriggerStatus(): { runCollectionBatch: boolean; runRetentionMaintenance: boolean } {
+function getTriggerStatus(): {
+  runFeedCollectionBatch: boolean;
+  runAiProcessingBatch: boolean;
+  runRetentionMaintenance: boolean;
+} {
   assertAuthorized();
   const existingHandlers = new Set(ScriptApp.getProjectTriggers().map((trigger) => trigger.getHandlerFunction()));
 
   return {
-    runCollectionBatch: existingHandlers.has("runCollectionBatch"),
+    runFeedCollectionBatch: existingHandlers.has("runFeedCollectionBatch"),
+    runAiProcessingBatch: existingHandlers.has("runAiProcessingBatch"),
     runRetentionMaintenance: existingHandlers.has("runRetentionMaintenance")
   };
 }
@@ -841,34 +1096,29 @@ function parseAtom(root: GoogleAppsScript.XML_Service.Element): Omit<ParsedFeed,
   };
 }
 
-function processFeedItem(
+function collectFeedItem(
   feed: FeedRow,
   item: ParsedFeedItem,
+  articleTable: Table<CollectedArticleRow>,
+  existingArticleIds: Set<string>,
   seenArticleIds: Set<string>
-): { processed: number; published: number; merged: number; failed: number } {
-  const result = { processed: 0, published: 0, merged: 0, failed: 0 };
+): { collected: number; skippedDuplicates: number } {
+  const result = { collected: 0, skippedDuplicates: 0 };
 
   if (!item.link) {
     return result;
   }
 
-  const canonicalUrl = resolveCanonicalUrl(item.link);
+  const canonicalUrl = canonicalizeUrl(item.link);
   const articleId = hashUrl(canonicalUrl);
 
-  if (seenArticleIds.has(articleId)) {
+  if (seenArticleIds.has(articleId) || existingArticleIds.has(articleId)) {
+    result.skippedDuplicates += 1;
     return result;
   }
 
   seenArticleIds.add(articleId);
-  const articleTable = tableFor<CollectedArticleRow>(SHEETS.articles);
-  const existing = articleTable.readAll().find((article) => article.articleId === articleId);
-
-  if (existing) {
-    if (existing.status === "unpublished" && existing.failureCount < MAX_RETRY_COUNT && ["fetch_failed", "ai_failed"].includes(existing.unpublishedReason)) {
-      return retryArticle(existing, feed, item);
-    }
-    return result;
-  }
+  existingArticleIds.add(articleId);
 
   const now = nowIso();
   const article: CollectedArticleRow = {
@@ -880,7 +1130,7 @@ function processFeedItem(
     feedDisplayName: feed.displayName,
     sourceType: feed.sourceType,
     rssSummary: stripHtml(item.summary).slice(0, MAX_RSS_SUMMARY_LENGTH),
-    status: "unpublished",
+    status: "pending",
     unpublishedReason: "",
     failureCount: 0,
     lastFailureReason: "",
@@ -890,99 +1140,31 @@ function processFeedItem(
     updatedAt: now
   };
   articleTable.append(article);
-  return evaluateArticle(article, true);
+  result.collected += 1;
+  return result;
 }
 
-function retryArticle(
+function markAiProcessingFailure(
+  table: Table<CollectedArticleRow>,
   article: CollectedArticleRow,
-  feed: FeedRow,
-  item: ParsedFeedItem
-): { processed: number; published: number; merged: number; failed: number } {
-  const retryCandidate = {
-    ...article,
-    title: article.title || item.title,
-    feedDisplayName: article.feedDisplayName || feed.displayName,
-    sourceType: article.sourceType || feed.sourceType,
-    rssSummary: article.rssSummary || stripHtml(item.summary).slice(0, MAX_RSS_SUMMARY_LENGTH),
-    updatedAt: nowIso()
-  };
-  return evaluateArticle(retryCandidate, false);
-}
-
-function evaluateArticle(
-  article: CollectedArticleRow,
-  isNewArticle: boolean
-): { processed: number; published: number; merged: number; failed: number } {
-  const articleTable = tableFor<CollectedArticleRow>(SHEETS.articles);
-  const result = { processed: 1, published: 0, merged: 0, failed: 0 };
-
-  try {
-    const articleText = fetchArticleText(article.canonicalUrl);
-    const classifier = classifyArticle(article, articleText);
-
-    if (!classifier.isImplementationCandidate) {
-      saveArticleState(articleTable, article, {
-        status: "unpublished",
-        unpublishedReason: articleText ? "not_implementation_candidate" : "insufficient_information",
-        failureCount: 0,
-        lastFailureReason: "",
-        candidateReason: classifier.candidateReason,
-        implementationEntry: classifier.implementationEntry
-      }, isNewArticle);
-      return result;
-    }
-
-    if (classifier.matchedTopicId && classifier.topicMatchReason) {
-      addSourceToTopic(classifier.matchedTopicId, article, classifier);
-      saveArticleState(articleTable, article, {
-        status: "merged",
-        unpublishedReason: "merged_into_topic",
-        failureCount: 0,
-        lastFailureReason: "",
-        candidateReason: classifier.candidateReason,
-        implementationEntry: classifier.implementationEntry
-      }, isNewArticle);
-      result.merged += 1;
-      return result;
-    }
-
-    const summary = summarizeArticle(article, articleText, classifier);
-    createTopic(article, classifier, summary);
-    saveArticleState(articleTable, article, {
-      status: "published",
-      unpublishedReason: "",
-      failureCount: 0,
-      lastFailureReason: "",
-      candidateReason: classifier.candidateReason,
-      implementationEntry: classifier.implementationEntry
-    }, isNewArticle);
-    result.published += 1;
-    return result;
-  } catch (error) {
-    result.failed += 1;
-    saveArticleState(articleTable, article, {
-      status: "unpublished",
-      unpublishedReason: String(errorMessage(error)).includes("OpenAI") ? "ai_failed" : "fetch_failed",
-      failureCount: Number(article.failureCount || 0) + 1,
-      lastFailureReason: errorMessage(error)
-    }, isNewArticle);
-    return result;
-  }
+  reason: string
+): void {
+  const failureCount = Number(article.failureCount || 0) + 1;
+  saveArticleState(table, article, {
+    status: failureCount >= MAX_RETRY_COUNT ? "unpublished" : "pending",
+    unpublishedReason: failureCount >= MAX_RETRY_COUNT ? "ai_failed" : "",
+    failureCount,
+    lastFailureReason: reason
+  });
 }
 
 function saveArticleState(
   table: Table<CollectedArticleRow>,
   article: CollectedArticleRow,
-  patch: Partial<CollectedArticleRow>,
-  isNewArticle: boolean
+  patch: Partial<CollectedArticleRow>
 ): void {
   const updated = { ...article, ...patch, updatedAt: nowIso() };
-
-  if (isNewArticle) {
-    table.updateByKey("articleId", article.articleId, updated);
-  } else {
-    table.updateByKey("articleId", article.articleId, updated);
-  }
+  table.updateByKey("articleId", article.articleId, updated);
 }
 
 function fetchArticleText(url: string): string {
@@ -993,7 +1175,15 @@ function fetchArticleText(url: string): string {
     return "";
   }
 
-  return stripHtml(response.getContentText()).slice(0, 12000);
+  return compactText(response.getContentText(), DEFAULT_AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS);
+}
+
+function fetchArticleTextSafely(url: string): string {
+  try {
+    return fetchArticleText(url);
+  } catch (error) {
+    return "";
+  }
 }
 
 function fetchWithRedirects(url: string): { response: GoogleAppsScript.URL_Fetch.HTTPResponse; finalUrl: string } {
@@ -1025,67 +1215,97 @@ function headerValue(headers: Record<string, unknown>, name: string): string {
   return Array.isArray(value) ? String(value[0] || "") : String(value || "");
 }
 
-function classifyArticle(article: CollectedArticleRow, articleText: string): ClassifierResult {
-  const candidates = recentTopicCandidates();
+function processArticleBatch(
+  inputs: Array<{ article: CollectedArticleRow; articleText: string }>
+): AiArticleResult[] {
+  const articles = inputs.map(({ article, articleText }) => ({
+    articleId: article.articleId,
+    title: article.title,
+    canonicalUrl: article.canonicalUrl,
+    publishedAt: article.publishedAt,
+    feedDisplayName: article.feedDisplayName,
+    sourceType: article.sourceType,
+    rssSummary: compactText(
+      article.rssSummary,
+      getNumberProperty("AI_RSS_SUMMARY_MAX_CHARS", DEFAULT_AI_RSS_SUMMARY_MAX_CHARS)
+    ),
+    articleText: compactText(
+      articleText,
+      getNumberProperty("AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS", DEFAULT_AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS)
+    ),
+    previousFailureCount: Number(article.failureCount || 0)
+  }));
   const prompt = [
-    "あなたはAI関連技術情報をWebエンジニア向けに選別する分類器です。",
-    "カテゴリではなく、Webエンジニアが数時間から数日で試せる実装入口があるかを判定してください。",
+    "あなたはAI関連技術情報をWebエンジニア向けに選別し、日本語の技術要約を作る処理器です。",
+    "入力された各収集記事について、Webエンジニアが数時間から数日で試せる実装入口があるかを判定してください。",
     "資金調達、人事、業績、一般的な業界論だけの記事は実装候補ではありません。",
-    "既存技術トピックへ統合できる場合だけmatchedTopicIdとtopicMatchReasonを返してください。",
-    "JSONだけを返してください。",
+    "実装候補ではない記事も必ずarticleIdと判定理由を返し、要約項目は空文字にしてください。",
+    "実装候補の記事は、全文翻訳ではなく、何が新しいか、何を作れるか、試すための入口、注意点を日本語で整理してください。",
+    "titleは内容が分かる短い日本語タイトルにし、固有名詞や製品名は英語のままで構いません。",
+    "cautionsで特筆すべき注意点がない場合は「現時点で特筆すべき注意点は見つからない」としてください。",
+    "入力されたarticleIdを変更せず、各articleIdを重複なく1回ずつresultsに含めてください。",
+    "次のJSON形式だけを返してください。",
+    '{"results":[{"articleId":"...","isImplementationCandidate":true,"candidateReason":"...","title":"...","summary":"...","implementationIdea":"...","entryPoint":"...","cautions":"..."}]}',
     "",
-    `収集記事: ${JSON.stringify({
-      title: article.title,
-      canonicalUrl: article.canonicalUrl,
-      publishedAt: article.publishedAt,
-      feedDisplayName: article.feedDisplayName,
-      sourceType: article.sourceType,
-      rssSummary: article.rssSummary,
-      articleText
-    })}`,
-    `既存技術トピック候補: ${JSON.stringify(candidates)}`
+    `収集記事: ${JSON.stringify(articles)}`
   ].join("\n");
-  const json = callOpenAiJson(prompt, getStringProperty("OPENAI_MODEL_CLASSIFIER", "gpt-4.1-mini"));
+  const json = callOpenAiJson(
+    "article_batch",
+    prompt,
+    getStringProperty(
+      "OPENAI_MODEL_PROCESSOR",
+      getStringProperty("OPENAI_MODEL_SUMMARIZER", getStringProperty("OPENAI_MODEL_CLASSIFIER", "gpt-4.1-mini"))
+    ),
+    getNumberProperty("OPENAI_PROCESSOR_MAX_TOKENS", DEFAULT_OPENAI_PROCESSOR_MAX_TOKENS)
+  );
 
+  if (!Array.isArray(json.results)) {
+    throw new Error("OpenAI API response did not contain a results array.");
+  }
+
+  return json.results.map((value) => normalizeAiArticleResult(value));
+}
+
+function normalizeAiArticleResult(value: unknown): AiArticleResult {
+  const record = objectValue(value);
   return {
-    isImplementationCandidate: Boolean(json.isImplementationCandidate),
-    candidateReason: String(json.candidateReason || ""),
-    implementationEntry: String(json.implementationEntry || ""),
-    matchedTopicId: json.matchedTopicId ? String(json.matchedTopicId) : null,
-    topicMatchReason: String(json.topicMatchReason || "")
+    articleId: String(record.articleId || ""),
+    isImplementationCandidate:
+      record.isImplementationCandidate === true
+        ? true
+        : record.isImplementationCandidate === false
+          ? false
+          : null,
+    candidateReason: textFromAiValue(record.candidateReason, ""),
+    title: textFromAiValue(record.title, ""),
+    summary: textFromAiValue(record.summary, ""),
+    implementationIdea: textFromAiValue(record.implementationIdea, ""),
+    entryPoint: textFromAiValue(record.entryPoint, ""),
+    cautions: textFromAiValue(record.cautions, "")
   };
 }
 
-function summarizeArticle(
-  article: CollectedArticleRow,
-  articleText: string,
-  classifier: ClassifierResult
-): SummarizerResult {
-  const prompt = [
-    "あなたはAI関連技術情報をWebエンジニアが試す判断をしやすい日本語の技術要約に整理します。",
-    "全文翻訳ではなく、何が新しいか、何を作れるか、試すための入口、注意点を要約してください。",
-    "title, summary, implementationIdea, entryPoint, cautionsの全項目を自然な日本語で返してください。",
-    "titleは元記事タイトルの直訳ではなく、内容が分かる短い日本語タイトルにしてください。固有名詞や製品名だけ英語のまま残して構いません。",
-    "cautionsで特筆すべき注意点が見つからない場合は「現時点で特筆すべき注意点は見つからない」と書いてください。",
-    "JSONだけを返してください。",
-    "",
-    `判定結果: ${JSON.stringify(classifier)}`,
-    `収集記事: ${JSON.stringify({
-      title: article.title,
-      canonicalUrl: article.canonicalUrl,
-      rssSummary: article.rssSummary,
-      articleText
-    })}`
-  ].join("\n");
-  const json = callOpenAiJson(prompt, getStringProperty("OPENAI_MODEL_SUMMARIZER", "gpt-4.1-mini"));
+function isValidAiArticleResult(result: AiArticleResult | undefined): result is AiArticleResult {
+  if (
+    !result ||
+    !result.articleId ||
+    !result.candidateReason ||
+    result.isImplementationCandidate === null
+  ) {
+    return false;
+  }
 
-  return {
-    title: textFromAiValue(json.title, article.title),
-    summary: textFromAiValue(json.summary, ""),
-    implementationIdea: textFromAiValue(json.implementationIdea, ""),
-    entryPoint: textFromAiValue(json.entryPoint, classifier.implementationEntry),
-    cautions: textFromAiValue(json.cautions, "現時点で特筆すべき注意点は見つからない")
-  };
+  if (!result.isImplementationCandidate) {
+    return true;
+  }
+
+  return Boolean(
+    result.title &&
+    result.summary &&
+    result.implementationIdea &&
+    result.entryPoint &&
+    result.cautions
+  );
 }
 
 function textFromAiValue(value: unknown, fallback: string): string {
@@ -1129,11 +1349,27 @@ function textFromAiValue(value: unknown, fallback: string): string {
   return fallback;
 }
 
-function callOpenAiJson(prompt: string, model: string): Record<string, unknown> {
+function callOpenAiJson(task: string, prompt: string, model: string, maxCompletionTokens: number): Record<string, unknown> {
   const apiKey = getStringProperty("OPENAI_API_KEY", "");
 
   if (!apiKey) {
     throw new Error("OpenAI API key is not configured.");
+  }
+
+  const promptHash = hashText(prompt);
+  const cacheKey = hashText([task, model, maxCompletionTokens, promptHash].join("\n"));
+  const cached = readOpenAiCache(cacheKey);
+
+  if (cached) {
+    recordOpenAiUsage({
+      task,
+      model,
+      cacheKey,
+      cacheHit: true,
+      promptChars: prompt.length,
+      completionChars: cached.content.length
+    });
+    return JSON.parse(cached.content) as Record<string, unknown>;
   }
 
   const response = UrlFetchApp.fetch("https://api.openai.com/v1/chat/completions", {
@@ -1146,6 +1382,7 @@ function callOpenAiJson(prompt: string, model: string): Record<string, unknown> 
     payload: JSON.stringify({
       model,
       response_format: { type: "json_object" },
+      max_completion_tokens: maxCompletionTokens,
       messages: [
         {
           role: "user",
@@ -1168,42 +1405,128 @@ function callOpenAiJson(prompt: string, model: string): Record<string, unknown> 
     throw new Error("OpenAI API response did not contain JSON content.");
   }
 
-  return JSON.parse(content);
+  const json = JSON.parse(content) as Record<string, unknown>;
+  writeOpenAiCache({
+    cacheKey,
+    task,
+    model,
+    promptHash,
+    content: JSON.stringify(json),
+    createdAt: nowIso(),
+    updatedAt: nowIso()
+  });
+  recordOpenAiUsage({
+    task,
+    model,
+    cacheKey,
+    cacheHit: false,
+    promptChars: prompt.length,
+    completionChars: content.length,
+    usage: parsed.usage
+  });
+  return json;
 }
 
-function recentTopicCandidates() {
-  const windowDays = getNumberProperty("TOPIC_MATCH_WINDOW_DAYS", DEFAULT_TOPIC_MATCH_WINDOW_DAYS);
-  const limit = getNumberProperty("TOPIC_MATCH_LIMIT", DEFAULT_TOPIC_MATCH_LIMIT);
-  const cutoff = addDays(new Date(), -windowDays).toISOString();
-
-  return tableFor<TechTopicRow>(SHEETS.topics)
+function readOpenAiCache(cacheKey: string): OpenAiCacheRow | null {
+  return tableFor<OpenAiCacheRow>(SHEETS.openAiCache)
     .readAll()
-    .filter((topic) => topic.topicDate >= cutoff)
-    .sort((a, b) => (a.topicDate < b.topicDate ? 1 : -1))
-    .slice(0, limit)
-    .map((topic) => ({
-      topicId: topic.topicId,
-      title: textFromAiValue(topic.title, ""),
-      summary: textFromAiValue(topic.summary, ""),
-      implementationIdea: textFromAiValue(topic.implementationIdea, ""),
-      entryPoint: textFromAiValue(topic.entryPoint, "")
-    }));
+    .find((row) => row.cacheKey === cacheKey) || null;
 }
 
-function createTopic(article: CollectedArticleRow, classifier: ClassifierResult, summary: SummarizerResult): void {
+function writeOpenAiCache(row: OpenAiCacheRow): void {
+  const table = tableFor<OpenAiCacheRow>(SHEETS.openAiCache);
+  const existing = table.readAll().find((candidate) => candidate.cacheKey === row.cacheKey);
+
+  if (existing) {
+    table.updateByKey("cacheKey", row.cacheKey, { ...row, createdAt: existing.createdAt, updatedAt: nowIso() });
+    return;
+  }
+
+  table.append(row);
+}
+
+type OpenAiUsageInput = {
+  task: string;
+  model: string;
+  cacheKey: string;
+  cacheHit: boolean;
+  promptChars: number;
+  completionChars: number;
+  usage?: unknown;
+};
+
+function recordOpenAiUsage(input: OpenAiUsageInput): void {
+  const usage = openAiUsageValues(input.usage);
+  tableFor<OpenAiUsageRow>(SHEETS.openAiUsage).append({
+    usageId: Utilities.getUuid(),
+    task: input.task,
+    model: input.model,
+    cacheKey: input.cacheKey,
+    cacheHit: input.cacheHit,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    totalTokens: usage.totalTokens,
+    cachedTokens: usage.cachedTokens,
+    reasoningTokens: usage.reasoningTokens,
+    promptChars: input.promptChars,
+    completionChars: input.completionChars,
+    createdAt: nowIso()
+  });
+}
+
+function openAiUsageValues(usage: unknown): {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+} {
+  if (!usage || typeof usage !== "object") {
+    return {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      cachedTokens: 0,
+      reasoningTokens: 0
+    };
+  }
+
+  const record = usage as Record<string, unknown>;
+  const promptDetails = objectValue(record.prompt_tokens_details);
+  const completionDetails = objectValue(record.completion_tokens_details);
+
+  return {
+    promptTokens: numberValue(record.prompt_tokens),
+    completionTokens: numberValue(record.completion_tokens),
+    totalTokens: numberValue(record.total_tokens),
+    cachedTokens: numberValue(promptDetails.cached_tokens),
+    reasoningTokens: numberValue(completionDetails.reasoning_tokens)
+  };
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function numberValue(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function createTopic(article: CollectedArticleRow, aiResult: AiArticleResult): void {
   const topicId = Utilities.getUuid();
   const now = nowIso();
   const primarySourceUrl = article.sourceType === "official" ? article.canonicalUrl : "";
   const topic: TechTopicRow = {
     topicId,
     topicDate: article.publishedAt || now,
-    title: summary.title,
-    summary: summary.summary,
-    implementationIdea: summary.implementationIdea,
-    entryPoint: summary.entryPoint,
-    cautions: summary.cautions,
-    candidateReason: classifier.candidateReason,
-    implementationEntry: classifier.implementationEntry,
+    title: aiResult.title,
+    summary: aiResult.summary,
+    implementationIdea: aiResult.implementationIdea,
+    entryPoint: aiResult.entryPoint,
+    cautions: aiResult.cautions,
+    candidateReason: aiResult.candidateReason,
+    implementationEntry: aiResult.entryPoint,
     primarySourceUrl,
     sourceCount: 1,
     createdAt: now,
@@ -1211,28 +1534,6 @@ function createTopic(article: CollectedArticleRow, classifier: ClassifierResult,
   };
   tableFor<TechTopicRow>(SHEETS.topics).append(topic);
   appendTopicSource(topicId, article);
-}
-
-function addSourceToTopic(topicId: string, article: CollectedArticleRow, classifier: ClassifierResult): void {
-  const topicTable = tableFor<TechTopicRow>(SHEETS.topics);
-  const topic = topicTable.readAll().find((row) => row.topicId === topicId);
-
-  if (!topic) {
-    throw new Error("統合先の技術トピックが見つかりません。");
-  }
-
-  appendTopicSource(topicId, article);
-  const sources = tableFor<TopicSourceRow>(SHEETS.sources).readAll().filter((source) => source.topicId === topicId);
-  const topicDate = sources.map((source) => source.publishedAt).filter(Boolean).sort()[0] || topic.topicDate;
-  topicTable.updateByKey("topicId", topicId, {
-    ...topic,
-    topicDate,
-    primarySourceUrl: topic.primarySourceUrl || (article.sourceType === "official" ? article.canonicalUrl : ""),
-    sourceCount: sources.length,
-    candidateReason: topic.candidateReason || classifier.candidateReason,
-    implementationEntry: topic.implementationEntry || classifier.implementationEntry,
-    updatedAt: nowIso()
-  });
 }
 
 function appendTopicSource(topicId: string, article: CollectedArticleRow): void {
@@ -1415,6 +1716,22 @@ function hashUrl(url: string): string {
     .join("");
 }
 
+function hashText(value: string): string {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, value)
+    .map((byte) => (byte < 0 ? byte + 256 : byte).toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function compactText(value: string, maxLength: number): string {
+  const text = stripHtml(value || "");
+
+  if (text.length <= maxLength) {
+    return text;
+  }
+
+  return text.slice(0, maxLength).trim();
+}
+
 function stripHtml(value: string): string {
   return value
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -1457,6 +1774,8 @@ Object.assign((globalThis as typeof globalThis & { AiNewsTranslateServer?: Recor
   getInitialData,
   saveFeed,
   disableFeed,
+  runFeedCollectionBatch,
+  runAiProcessingBatch,
   runCollectionBatch,
   runRetentionMaintenance,
   installTimeBasedTriggers,

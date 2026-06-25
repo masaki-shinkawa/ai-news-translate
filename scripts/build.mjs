@@ -12,6 +12,8 @@ const serverEntrypoints = [
   "getInitialData",
   "saveFeed",
   "disableFeed",
+  "runFeedCollectionBatch",
+  "runAiProcessingBatch",
   "runCollectionBatch",
   "runRetentionMaintenance",
   "installTimeBasedTriggers",

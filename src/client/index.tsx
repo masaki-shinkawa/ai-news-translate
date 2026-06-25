@@ -57,7 +57,13 @@ type FeedFormState = {
   enabled: boolean;
 };
 
-type OperationKey = "load" | "saveFeed" | "disableFeed" | "runCollection" | "installTriggers";
+type OperationKey =
+  | "load"
+  | "saveFeed"
+  | "disableFeed"
+  | "runFeedCollection"
+  | "runAiProcessing"
+  | "installTriggers";
 type OperationPhase = "idle" | "running" | "success" | "error";
 
 type OperationState = {
@@ -66,15 +72,27 @@ type OperationState = {
   updatedAt: Date | null;
 };
 
-type CollectionBatchResult = {
+type FeedCollectionBatchResult = {
+  collected: number;
+  skippedDuplicates: number;
+  failedFeeds: number;
+  checkedFeeds: number;
+  checkedItems: number;
+  stoppedEarly: boolean;
+  stopReason: string;
+  lockSkipped: boolean;
+};
+
+type AiProcessingBatchResult = {
   processed: number;
   published: number;
-  merged: number;
+  unpublished: number;
   failed: number;
-  checkedFeeds?: number;
-  checkedItems?: number;
-  stoppedEarly?: boolean;
-  stopReason?: string;
+  calls: number;
+  pending: number;
+  stoppedEarly: boolean;
+  stopReason: string;
+  lockSkipped: boolean;
 };
 
 type ServerRunner<T> = {
@@ -83,7 +101,8 @@ type ServerRunner<T> = {
   getInitialData(query?: string): void;
   saveFeed(input: Partial<Feed> & { feedUrl: string; sourceType: SourceType }): void;
   disableFeed(feedId: string): void;
-  runCollectionBatch(): void;
+  runFeedCollectionBatch(): void;
+  runAiProcessingBatch(): void;
   installTimeBasedTriggers(): void;
 };
 
@@ -97,7 +116,8 @@ const operationLabels: Record<OperationKey, string> = {
   load: "更新",
   saveFeed: "保存",
   disableFeed: "無効化",
-  runCollection: "収集",
+  runFeedCollection: "RSS収集",
+  runAiProcessing: "AI処理",
   installTriggers: "トリガー"
 };
 
@@ -119,7 +139,8 @@ const initialOperations: Record<OperationKey, OperationState> = {
   load: { phase: "idle", message: "", updatedAt: null },
   saveFeed: { phase: "idle", message: "", updatedAt: null },
   disableFeed: { phase: "idle", message: "", updatedAt: null },
-  runCollection: { phase: "idle", message: "", updatedAt: null },
+  runFeedCollection: { phase: "idle", message: "", updatedAt: null },
+  runAiProcessing: { phase: "idle", message: "", updatedAt: null },
   installTriggers: { phase: "idle", message: "", updatedAt: null }
 };
 
@@ -183,6 +204,12 @@ function App(): React.ReactElement {
       .catch((error: Error) => failOperation("load", error));
   }
 
+  function refreshData(searchQuery = query): void {
+    serverCall<InitialData>("getInitialData", searchQuery)
+      .then((result) => setData(result))
+      .catch((error: Error) => failOperation("load", error));
+  }
+
   function saveFeed(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
 
@@ -200,22 +227,35 @@ function App(): React.ReactElement {
       .then(() => {
         completeOperation("saveFeed", "フィードを保存しました。");
         setFeedForm(emptyFeedForm);
-        loadData(query);
+        refreshData(query);
       })
       .catch((error: Error) => failOperation("saveFeed", error));
   }
 
-  function runCollection(): void {
-    if (!beginOperation("runCollection", "収集を実行しています...")) {
+  function runFeedCollection(): void {
+    if (!beginOperation("runFeedCollection", "RSSを収集しています...")) {
       return;
     }
 
-    serverCall<CollectionBatchResult>("runCollectionBatch")
+    serverCall<FeedCollectionBatchResult>("runFeedCollectionBatch")
       .then((result) => {
-        completeOperation("runCollection", collectionResultMessage(result));
-        loadData(query);
+        completeOperation("runFeedCollection", feedCollectionResultMessage(result));
+        refreshData(query);
       })
-      .catch((error: Error) => failOperation("runCollection", error));
+      .catch((error: Error) => failOperation("runFeedCollection", error));
+  }
+
+  function runAiProcessing(): void {
+    if (!beginOperation("runAiProcessing", "AI処理を実行しています...")) {
+      return;
+    }
+
+    serverCall<AiProcessingBatchResult>("runAiProcessingBatch")
+      .then((result) => {
+        completeOperation("runAiProcessing", aiProcessingResultMessage(result));
+        refreshData(query);
+      })
+      .catch((error: Error) => failOperation("runAiProcessing", error));
   }
 
   function installTriggers(): void {
@@ -223,8 +263,10 @@ function App(): React.ReactElement {
       return;
     }
 
-    serverCall<{ collection: string; retention: string }>("installTimeBasedTriggers")
-      .then((result) => completeOperation("installTriggers", `${result.collection}; ${result.retention}`))
+    serverCall<{ collection: string; aiProcessing: string; retention: string }>("installTimeBasedTriggers")
+      .then((result) =>
+        completeOperation("installTriggers", `${result.collection}; ${result.aiProcessing}; ${result.retention}`)
+      )
       .catch((error: Error) => failOperation("installTriggers", error));
   }
 
@@ -247,7 +289,7 @@ function App(): React.ReactElement {
     serverCall<Feed>("disableFeed", feed.feedId)
       .then(() => {
         completeOperation("disableFeed", "フィードを無効化しました。");
-        loadData(query);
+        refreshData(query);
       })
       .catch((error: Error) => failOperation("disableFeed", error));
   }
@@ -362,8 +404,11 @@ function App(): React.ReactElement {
             <button type="button" disabled={isBusy} onClick={() => setFeedForm(emptyFeedForm)}>
               新規
             </button>
-            <button type="button" disabled={isBusy} onClick={runCollection}>
-              {runningOperation === "runCollection" ? "収集中..." : "収集実行"}
+            <button type="button" disabled={isBusy} onClick={runFeedCollection}>
+              {runningOperation === "runFeedCollection" ? "RSS収集中..." : "RSS収集"}
+            </button>
+            <button type="button" disabled={isBusy} onClick={runAiProcessing}>
+              {runningOperation === "runAiProcessing" ? "AI処理中..." : "AI処理"}
             </button>
             <button type="button" disabled={isBusy} onClick={installTriggers}>
               {runningOperation === "installTriggers" ? "設定中..." : "トリガー設定"}
@@ -537,12 +582,26 @@ function getRunningOperation(operations: Record<OperationKey, OperationState>): 
   return running ?? null;
 }
 
-function collectionResultMessage(result: CollectionBatchResult): string {
-  const base =
-    `フィード ${Number(result.checkedFeeds || 0)} 件 / 記事 ${Number(result.checkedItems || 0)} 件を確認。` +
-    `処理 ${result.processed} 件、公開 ${result.published} 件、統合 ${result.merged} 件、失敗 ${result.failed} 件。`;
+function feedCollectionResultMessage(result: FeedCollectionBatchResult): string {
+  if (result.lockSkipped) {
+    return result.stopReason;
+  }
 
-  return result.stoppedEarly && result.stopReason ? `${base} ${result.stopReason}` : base;
+  const base =
+    `フィード ${result.checkedFeeds} 件 / 候補 ${result.checkedItems} 件を確認。` +
+    `新規収集 ${result.collected} 件、重複 ${result.skippedDuplicates} 件、フィード失敗 ${result.failedFeeds} 件。`;
+  return result.stopReason ? `${base} ${result.stopReason}` : base;
+}
+
+function aiProcessingResultMessage(result: AiProcessingBatchResult): string {
+  if (result.lockSkipped) {
+    return result.stopReason;
+  }
+
+  const base =
+    `AI呼び出し ${result.calls} 回、処理 ${result.processed} 件、公開 ${result.published} 件、` +
+    `未公開 ${result.unpublished} 件、失敗 ${result.failed} 件、待機 ${result.pending} 件。`;
+  return result.stopReason ? `${base} ${result.stopReason}` : base;
 }
 
 function sourceTypeLabel(value: SourceType): string {

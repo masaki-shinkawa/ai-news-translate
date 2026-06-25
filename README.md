@@ -11,7 +11,7 @@ RSSからAI関連技術情報を収集し、Webエンジニアが試せる実装
 
 ## Overview
 
-このアプリは、管理フィードとして登録されたRSS/Atomから収集記事を取得し、OpenAI APIで実装候補かどうかを判定します。実装候補と判定された収集記事は、日本語の技術要約として技術トピックにまとめられ、出典リンクと一緒に表示されます。
+このアプリは、管理フィードとして登録されたRSS/Atomから収集記事を10分ごとに蓄積し、別のAI処理バッチで実装候補判定と日本語の技術要約生成を行います。実装候補と判定された1件の収集記事から1件の技術トピックを作り、出典リンクと一緒に表示します。
 
 初期段階では Google スプレッドシートを正本データとして扱います。記事本文や全文翻訳は保存せず、保存・表示する主成果物は技術要約と出典リンクです。
 
@@ -20,7 +20,7 @@ RSSからAI関連技術情報を収集し、Webエンジニアが試せる実装
 - 管理フィード: 収集元として登録するRSS/Atomフィード
 - 収集記事: 管理フィードから見つかった記事候補
 - 実装候補記事: Webエンジニアが数時間から数日で試作・検証できるAI関連技術を扱う記事
-- 技術トピック: 実装入口ごとにAI関連技術、リリース、実装手法、開発者向け機能をまとめる単位
+- 技術トピック: 1件の実装候補記事から作る、実装入口を示す公開単位
 - 公開技術トピック: 実装入口があると自動判定され、利用者へ表示される技術トピック
 - 出典リンク: 技術トピックの根拠として紐づく収集記事へのリンク
 - 一次出典リンク: 公式発表、公式ドキュメント、リリースノート、公式リポジトリ、論文ページなどの公式性が高い出典リンク
@@ -35,6 +35,8 @@ Google スプレッドシートに次のシートを持ちます。
 - `CollectedArticles`: 収集記事
 - `TechTopics`: 技術トピック
 - `TopicSources`: 技術トピックと収集記事の紐づけ
+- `OpenAiCache`: OpenAI応答キャッシュ
+- `OpenAiUsage`: OpenAI呼び出し記録
 
 主なIDは次の通りです。
 
@@ -48,15 +50,13 @@ Google スプレッドシートに次のシートを持ちます。
 ## Processing Flow
 
 1. 管理フィードを追加・編集する
-2. 1日1回のRSS収集バッチで直近の収集記事を取得する
-3. 正規URLで未処理の記事だけを処理する
-4. 本文取得を試み、RSSのタイトル、summary、リンク先メタ情報と合わせて判定材料にする
-5. OpenAI APIの軽量モデルで実装候補か判定し、既存技術トピックへの統合可否を見る
-6. 実装候補だけ技術要約を生成する
-7. 既存技術トピックに統合する場合は要約やタイトルを更新せず、出典リンクだけを追加する
-8. 新規の公開技術トピックとして表示する
+2. 10分ごとのRSS収集バッチで新規の収集記事を`pending`として保存する
+3. 別の10分トリガーで、AI処理待ちが5件以上なら古い順に最大20件を選ぶ
+4. 記事本文取得を試み、5件ずつOpenAI APIへ渡す
+5. 1回のAPI呼び出しで実装候補判定と候補記事の技術要約生成を行う
+6. 実装候補の1収集記事から1公開技術トピックを作る
 
-同じバッチ内ではリトライしません。OpenAI APIや本文取得が失敗した収集記事は次回バッチで再試行し、再試行上限は3回です。
+同じバッチ内ではリトライしません。AI処理に失敗した収集記事は次回バッチで再試行し、3回失敗すると自動処理対象から外れます。1〜4件の端数は次の記事が収集されるまで待機します。
 
 ## Publication
 
@@ -86,6 +86,7 @@ Google スプレッドシートに次のシートを持ちます。
 - `displayName`, `feedUrl`, `sourceType`, `enabled` を編集する
 - 管理フィードを無効化する
 - `lastFetchedAt`, `failureCount`, `lastFailureReason` を見る
+- RSS収集バッチとAI処理バッチを手動実行する
 
 管理フィードは削除せず、無効化によって今後の収集対象から外します。
 
@@ -102,16 +103,23 @@ Apps Script のデプロイ設定に加えて、アプリ内でもログイン�
 Apps Script の Script Properties に次の値を設定します。
 
 - `OPENAI_API_KEY`
+- `OPENAI_MODEL_PROCESSOR`
 - `OPENAI_MODEL_CLASSIFIER`
 - `OPENAI_MODEL_SUMMARIZER`
 - `ALLOWED_EMAIL_DOMAIN`
 - `TOPIC_RETENTION_DAYS`
 - `UNPUBLISHED_ARTICLE_RETENTION_DAYS`
-- `TOPIC_MATCH_WINDOW_DAYS`
-- `TOPIC_MATCH_LIMIT`
+- `OPENAI_CACHE_RETENTION_DAYS` (default: `30`)
+- `OPENAI_USAGE_RETENTION_DAYS` (default: `180`)
+- `AI_RSS_SUMMARY_MAX_CHARS` (default: `1200`)
+- `AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS` (default: `10000`)
+- `OPENAI_PROCESSOR_MAX_TOKENS` (default: `4500`)
 - `COLLECTION_MAX_RUNTIME_MS` (default: `90000`)
-- `COLLECTION_MAX_FEEDS_PER_RUN` (default: `5`)
-- `COLLECTION_MAX_ITEMS_PER_RUN` (default: `20`)
+- `COLLECTION_MAX_FEEDS_PER_RUN` (default: `10`)
+- `COLLECTION_MAX_ITEMS_PER_RUN` (default: `100`)
+- `AI_PROCESSING_MAX_RUNTIME_MS` (default: `300000`)
+- `AI_BATCH_SIZE` (default: `5`)
+- `AI_MAX_CALLS_PER_RUN` (default: `4`)
 
 `clasp push` does not upload `.env` values into Apps Script runtime configuration. Keep secrets in
 Apps Script Script Properties. Use `.env.example` only as the list of required keys, and do not
