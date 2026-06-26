@@ -19,8 +19,8 @@ AI関連技術情報をRSSから収集し、Webエンジニアが試せる実装
 - `CollectedArticles`: 収集記事
 - `TechTopics`: 技術トピック
 - `TopicSources`: 技術トピックと収集記事の紐づけ
-- `OpenAiCache`: OpenAI応答キャッシュ
-- `OpenAiUsage`: OpenAI呼び出し記録
+- `OpenAiCache`: Gemini応答キャッシュ（既存環境との互換性のためシート名を維持）
+- `OpenAiUsage`: Gemini呼び出し記録（既存環境との互換性のためシート名を維持）
 
 ### IDs
 
@@ -64,7 +64,7 @@ RSSフィード自体の取得に失敗しても、自動では無効化しな�
 
 ## Collection
 
-RSS収集バッチは10分ごとに実行する。RSSに残っている直近記事を毎回見て、未収集の正規URLだけを`pending`として保存する。RSS収集バッチでは記事本文取得とOpenAI API呼び出しを行わない。
+RSS収集バッチは10分ごとに実行する。RSSに残っている直近記事を毎回見て、未収集の正規URLだけを`pending`として保存する。RSS収集バッチでは記事本文取得とGemini API呼び出しを行わない。
 
 1回のデフォルト上限は管理フィード10件、収集記事候補100件、実行時間90秒とする。未取得時間が古い管理フィードを優先し、上限を超えた分は次回へ送る。
 
@@ -93,15 +93,15 @@ RSS収集バッチは10分ごとに実行する。RSSに残っている直近記
 
 ## Candidate Judgement
 
-判定はOpenAI APIで完全自動化する。管理者による承認や除外運用は置かない。
+判定はGemini APIで完全自動化する。管理者による承認や除外運用は置かない。
 
 サービス側の判定基準はカテゴリではなく、Webエンジニアが試せる実装入口があるかどうかに置く。対象分野の細かい選定は管理フィードの登録内容に委ねる。
 
-判定と技術要約生成は1回のOpenAI API呼び出しで行う。1回に5件の収集記事を渡し、各記事の候補判定と、候補記事の技術要約を同時に返させる。
+判定と技術要約生成は1回のGemini API呼び出しで行う。1回に5件の収集記事を渡し、各記事の候補判定と、候補記事の技術要約を同時に返させる。
 
 AI処理バッチは10分ごとに実行する。AI処理待ち収集記事が5件未満なら何も処理しない。5件以上なら古い`createdAt`から最大20件を選び、5件ずつ最大4回呼び出す。1〜4件の端数を処理する日次バッチは設けない。
 
-OpenAI APIの応答はJSON形式で固定する。
+Gemini APIの応答はJSON形式で固定する。
 
 ### Batch Result
 
@@ -222,18 +222,16 @@ RSS収集バッチとAI処理バッチは共通のScript Lockを使用する。�
 
 Apps ScriptのScript Propertiesに設定を置く。
 
-- `OPENAI_API_KEY`
-- `OPENAI_MODEL_PROCESSOR`
-- `OPENAI_MODEL_CLASSIFIER`
-- `OPENAI_MODEL_SUMMARIZER`
+- `GEMINI_API_KEY`
+- `GEMINI_MODEL_PROCESSOR`
 - `ALLOWED_EMAIL_DOMAIN`
 - `TOPIC_RETENTION_DAYS`
 - `UNPUBLISHED_ARTICLE_RETENTION_DAYS`
-- `OPENAI_CACHE_RETENTION_DAYS`
-- `OPENAI_USAGE_RETENTION_DAYS`
+- `GEMINI_CACHE_RETENTION_DAYS`
+- `GEMINI_USAGE_RETENTION_DAYS`
 - `AI_RSS_SUMMARY_MAX_CHARS`
 - `AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS`
-- `OPENAI_PROCESSOR_MAX_TOKENS`
+- `GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS`
 - `COLLECTION_MAX_RUNTIME_MS`
 - `COLLECTION_MAX_FEEDS_PER_RUN`
 - `COLLECTION_MAX_ITEMS_PER_RUN`

@@ -35,8 +35,8 @@ Google スプレッドシートに次のシートを持ちます。
 - `CollectedArticles`: 収集記事
 - `TechTopics`: 技術トピック
 - `TopicSources`: 技術トピックと収集記事の紐づけ
-- `OpenAiCache`: OpenAI応答キャッシュ
-- `OpenAiUsage`: OpenAI呼び出し記録
+- `OpenAiCache`: Gemini応答キャッシュ（既存環境との互換性のためシート名を維持）
+- `OpenAiUsage`: Gemini呼び出し記録（既存環境との互換性のためシート名を維持）
 
 主なIDは次の通りです。
 
@@ -52,7 +52,7 @@ Google スプレッドシートに次のシートを持ちます。
 1. 管理フィードを追加・編集する
 2. 10分ごとのRSS収集バッチで新規の収集記事を`pending`として保存する
 3. 別の10分トリガーで、AI処理待ちが5件以上なら古い順に最大20件を選ぶ
-4. 記事本文取得を試み、5件ずつOpenAI APIへ渡す
+4. 記事本文取得を試み、5件ずつGemini APIへ渡す
 5. 1回のAPI呼び出しで実装候補判定と候補記事の技術要約生成を行う
 6. 実装候補の1収集記事から1公開技術トピックを作る
 
@@ -102,24 +102,26 @@ Apps Script のデプロイ設定に加えて、アプリ内でもログイン�
 
 Apps Script の Script Properties に次の値を設定します。
 
-- `OPENAI_API_KEY`
-- `OPENAI_MODEL_PROCESSOR`
-- `OPENAI_MODEL_CLASSIFIER`
-- `OPENAI_MODEL_SUMMARIZER`
+- `GEMINI_API_KEY`
+- `GEMINI_MODEL_PROCESSOR` (default: `gemini-3.5-flash`)
 - `ALLOWED_EMAIL_DOMAIN`
 - `TOPIC_RETENTION_DAYS`
 - `UNPUBLISHED_ARTICLE_RETENTION_DAYS`
-- `OPENAI_CACHE_RETENTION_DAYS` (default: `30`)
-- `OPENAI_USAGE_RETENTION_DAYS` (default: `180`)
+- `GEMINI_CACHE_RETENTION_DAYS` (default: `30`)
+- `GEMINI_USAGE_RETENTION_DAYS` (default: `180`)
 - `AI_RSS_SUMMARY_MAX_CHARS` (default: `1200`)
 - `AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS` (default: `10000`)
-- `OPENAI_PROCESSOR_MAX_TOKENS` (default: `4500`)
+- `GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS` (default: `4500`)
 - `COLLECTION_MAX_RUNTIME_MS` (default: `90000`)
 - `COLLECTION_MAX_FEEDS_PER_RUN` (default: `10`)
 - `COLLECTION_MAX_ITEMS_PER_RUN` (default: `100`)
 - `AI_PROCESSING_MAX_RUNTIME_MS` (default: `300000`)
 - `AI_BATCH_SIZE` (default: `5`)
 - `AI_MAX_CALLS_PER_RUN` (default: `4`)
+
+OpenAI版から移行する場合は、ローカルの `.env` から `OPENAI_*` を削除し、上記の
+`GEMINI_*` を追加してください。Gemini APIキーは Google AI Studio で発行し、
+設定後に `npm.cmd run env:push` を実行します。
 
 `clasp push` does not upload `.env` values into Apps Script runtime configuration. Keep secrets in
 Apps Script Script Properties. Use `.env.example` only as the list of required keys, and do not

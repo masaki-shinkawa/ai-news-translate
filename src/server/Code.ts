@@ -213,12 +213,12 @@ const HEADERS = {
 
 const DEFAULT_TOPIC_RETENTION_DAYS = 365;
 const DEFAULT_UNPUBLISHED_ARTICLE_RETENTION_DAYS = 90;
-const DEFAULT_OPENAI_CACHE_RETENTION_DAYS = 30;
-const DEFAULT_OPENAI_USAGE_RETENTION_DAYS = 180;
+const DEFAULT_GEMINI_CACHE_RETENTION_DAYS = 30;
+const DEFAULT_GEMINI_USAGE_RETENTION_DAYS = 180;
 const MAX_RSS_SUMMARY_LENGTH = 2000;
 const DEFAULT_AI_RSS_SUMMARY_MAX_CHARS = 1200;
 const DEFAULT_AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS = 10000;
-const DEFAULT_OPENAI_PROCESSOR_MAX_TOKENS = 4500;
+const DEFAULT_GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS = 4500;
 const MAX_RETRY_COUNT = 3;
 const DEFAULT_COLLECTION_MAX_RUNTIME_MS = 90 * 1000;
 const DEFAULT_COLLECTION_MAX_FEEDS_PER_RUN = 10;
@@ -229,18 +229,16 @@ const DEFAULT_AI_MAX_CALLS_PER_RUN = 4;
 const LOCK_WAIT_MS = 1000;
 const ENV_SYNC_TOKEN_PROPERTY = "ENV_SYNC_TOKEN";
 const SYNCABLE_SCRIPT_PROPERTIES = [
-  "OPENAI_API_KEY",
-  "OPENAI_MODEL_PROCESSOR",
-  "OPENAI_MODEL_CLASSIFIER",
-  "OPENAI_MODEL_SUMMARIZER",
+  "GEMINI_API_KEY",
+  "GEMINI_MODEL_PROCESSOR",
   "ALLOWED_EMAIL_DOMAIN",
   "TOPIC_RETENTION_DAYS",
   "UNPUBLISHED_ARTICLE_RETENTION_DAYS",
-  "OPENAI_CACHE_RETENTION_DAYS",
-  "OPENAI_USAGE_RETENTION_DAYS",
+  "GEMINI_CACHE_RETENTION_DAYS",
+  "GEMINI_USAGE_RETENTION_DAYS",
   "AI_RSS_SUMMARY_MAX_CHARS",
   "AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS",
-  "OPENAI_PROCESSOR_MAX_TOKENS",
+  "GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS",
   "COLLECTION_MAX_RUNTIME_MS",
   "COLLECTION_MAX_FEEDS_PER_RUN",
   "COLLECTION_MAX_ITEMS_PER_RUN",
@@ -647,8 +645,8 @@ function runRetentionMaintenance(): {
     "UNPUBLISHED_ARTICLE_RETENTION_DAYS",
     DEFAULT_UNPUBLISHED_ARTICLE_RETENTION_DAYS
   );
-  const openAiCacheRetention = getNumberProperty("OPENAI_CACHE_RETENTION_DAYS", DEFAULT_OPENAI_CACHE_RETENTION_DAYS);
-  const openAiUsageRetention = getNumberProperty("OPENAI_USAGE_RETENTION_DAYS", DEFAULT_OPENAI_USAGE_RETENTION_DAYS);
+  const openAiCacheRetention = getNumberProperty("GEMINI_CACHE_RETENTION_DAYS", DEFAULT_GEMINI_CACHE_RETENTION_DAYS);
+  const openAiUsageRetention = getNumberProperty("GEMINI_USAGE_RETENTION_DAYS", DEFAULT_GEMINI_USAGE_RETENTION_DAYS);
   const topicCutoff = addDays(new Date(), -topicRetention).toISOString();
   const articleCutoff = addDays(new Date(), -unpublishedRetention).toISOString();
   const openAiCacheCutoff = addDays(new Date(), -openAiCacheRetention).toISOString();
@@ -1249,18 +1247,15 @@ function processArticleBatch(
     "",
     `収集記事: ${JSON.stringify(articles)}`
   ].join("\n");
-  const json = callOpenAiJson(
+  const json = callGeminiJson(
     "article_batch",
     prompt,
-    getStringProperty(
-      "OPENAI_MODEL_PROCESSOR",
-      getStringProperty("OPENAI_MODEL_SUMMARIZER", getStringProperty("OPENAI_MODEL_CLASSIFIER", "gpt-4.1-mini"))
-    ),
-    getNumberProperty("OPENAI_PROCESSOR_MAX_TOKENS", DEFAULT_OPENAI_PROCESSOR_MAX_TOKENS)
+    getStringProperty("GEMINI_MODEL_PROCESSOR", "gemini-3.5-flash"),
+    getNumberProperty("GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS", DEFAULT_GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS)
   );
 
   if (!Array.isArray(json.results)) {
-    throw new Error("OpenAI API response did not contain a results array.");
+    throw new Error("Gemini API response did not contain a results array.");
   }
 
   return json.results.map((value) => normalizeAiArticleResult(value));
@@ -1349,15 +1344,15 @@ function textFromAiValue(value: unknown, fallback: string): string {
   return fallback;
 }
 
-function callOpenAiJson(task: string, prompt: string, model: string, maxCompletionTokens: number): Record<string, unknown> {
-  const apiKey = getStringProperty("OPENAI_API_KEY", "");
+function callGeminiJson(task: string, prompt: string, model: string, maxOutputTokens: number): Record<string, unknown> {
+  const apiKey = getStringProperty("GEMINI_API_KEY", "");
 
   if (!apiKey) {
-    throw new Error("OpenAI API key is not configured.");
+    throw new Error("Gemini API key is not configured.");
   }
 
   const promptHash = hashText(prompt);
-  const cacheKey = hashText([task, model, maxCompletionTokens, promptHash].join("\n"));
+  const cacheKey = hashText([task, model, maxOutputTokens, promptHash].join("\n"));
   const cached = readOpenAiCache(cacheKey);
 
   if (cached) {
@@ -1372,37 +1367,84 @@ function callOpenAiJson(task: string, prompt: string, model: string, maxCompleti
     return JSON.parse(cached.content) as Record<string, unknown>;
   }
 
-  const response = UrlFetchApp.fetch("https://api.openai.com/v1/chat/completions", {
-    method: "post",
-    contentType: "application/json",
-    muteHttpExceptions: true,
-    headers: {
-      Authorization: `Bearer ${apiKey}`
-    },
-    payload: JSON.stringify({
-      model,
-      response_format: { type: "json_object" },
-      max_completion_tokens: maxCompletionTokens,
-      messages: [
-        {
-          role: "user",
-          content: prompt
+  const response = UrlFetchApp.fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "post",
+      contentType: "application/json",
+      muteHttpExceptions: true,
+      headers: {
+        "x-goog-api-key": apiKey
+      },
+      payload: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: prompt }]
+          }
+        ],
+        generationConfig: {
+          maxOutputTokens,
+          responseFormat: [
+            {
+              type: "text",
+              mimeType: "application/json",
+              schema: {
+                type: "object",
+                properties: {
+                  results: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        articleId: { type: "string" },
+                        isImplementationCandidate: { type: "boolean" },
+                        candidateReason: { type: "string" },
+                        title: { type: "string" },
+                        summary: { type: "string" },
+                        implementationIdea: { type: "string" },
+                        entryPoint: { type: "string" },
+                        cautions: { type: "string" }
+                      },
+                      required: [
+                        "articleId",
+                        "isImplementationCandidate",
+                        "candidateReason",
+                        "title",
+                        "summary",
+                        "implementationIdea",
+                        "entryPoint",
+                        "cautions"
+                      ]
+                    }
+                  }
+                },
+                required: ["results"]
+              },
+            }
+          ]
         }
-      ]
-    })
-  });
+      })
+    }
+  );
   const code = response.getResponseCode();
   const body = response.getContentText();
 
   if (code < 200 || code >= 300) {
-    throw new Error(`OpenAI API failed: HTTP ${code} ${body.slice(0, 500)}`);
+    throw new Error(`Gemini API failed: HTTP ${code} ${body.slice(0, 500)}`);
   }
 
   const parsed = JSON.parse(body);
-  const content = parsed.choices?.[0]?.message?.content;
+  const content = parsed.candidates?.[0]?.content?.parts
+    ?.map((part: { text?: unknown }) => typeof part.text === "string" ? part.text : "")
+    .join("");
 
   if (!content) {
-    throw new Error("OpenAI API response did not contain JSON content.");
+    const blockReason = parsed.promptFeedback?.blockReason;
+    const finishReason = parsed.candidates?.[0]?.finishReason;
+    throw new Error(
+      `Gemini API response did not contain JSON content.${blockReason ? ` blockReason=${blockReason}` : ""}${finishReason ? ` finishReason=${finishReason}` : ""}`
+    );
   }
 
   const json = JSON.parse(content) as Record<string, unknown>;
@@ -1422,7 +1464,7 @@ function callOpenAiJson(task: string, prompt: string, model: string, maxCompleti
     cacheHit: false,
     promptChars: prompt.length,
     completionChars: content.length,
-    usage: parsed.usage
+    usage: parsed.usageMetadata
   });
   return json;
 }
@@ -1492,15 +1534,12 @@ function openAiUsageValues(usage: unknown): {
   }
 
   const record = usage as Record<string, unknown>;
-  const promptDetails = objectValue(record.prompt_tokens_details);
-  const completionDetails = objectValue(record.completion_tokens_details);
-
   return {
-    promptTokens: numberValue(record.prompt_tokens),
-    completionTokens: numberValue(record.completion_tokens),
-    totalTokens: numberValue(record.total_tokens),
-    cachedTokens: numberValue(promptDetails.cached_tokens),
-    reasoningTokens: numberValue(completionDetails.reasoning_tokens)
+    promptTokens: numberValue(record.promptTokenCount),
+    completionTokens: numberValue(record.candidatesTokenCount),
+    totalTokens: numberValue(record.totalTokenCount),
+    cachedTokens: numberValue(record.cachedContentTokenCount),
+    reasoningTokens: numberValue(record.thoughtsTokenCount)
   };
 }
 

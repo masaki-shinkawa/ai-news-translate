@@ -13,7 +13,7 @@ flowchart LR
     Sheets[("Google スプレッドシート")]
     Feeds["RSS / Atom"]
     Pages["収集記事ページ"]
-    OpenAI["OpenAI API"]
+    Gemini["Gemini API"]
     Triggers["時間主導トリガー"]
     Props[("Script Properties")]
 
@@ -22,7 +22,7 @@ flowchart LR
     Triggers --> GAS
     GAS --> Feeds
     GAS --> Pages
-    GAS --> OpenAI
+    GAS --> Gemini
     GAS --> Sheets
     GAS --> Props
 ```
@@ -38,7 +38,7 @@ flowchart LR
 | `CollectedArticles` | 収集記事、AI処理状態、判定結果 | `articleId` |
 | `TechTopics` | 公開する技術トピック | `topicId` |
 | `TopicSources` | 技術トピックと収集記事の関連 | `topicId` + `articleId` |
-| `OpenAiCache` | OpenAI JSON応答キャッシュ | `cacheKey` |
+| `OpenAiCache` | Gemini JSON応答キャッシュ（互換性のため旧シート名を維持） | `cacheKey` |
 | `OpenAiUsage` | API・キャッシュ利用記録 | `usageId` |
 
 新規収集記事は `pending` で保存します。新規処理では、1件の実装候補記事から1件の
@@ -91,7 +91,7 @@ flowchart TD
     Duplicate -- "いいえ" --> Save --> Item
 ```
 
-収集バッチは記事本文取得とOpenAI API呼び出しを行いません。開始時に既存の
+収集バッチは記事本文取得とGemini API呼び出しを行いません。開始時に既存の
 `articleId` を一括で読み込み、記事ごとの全件検索を避けます。
 
 管理フィード取得失敗は `Feeds.failureCount` と `lastFailureReason` に記録し、
@@ -107,7 +107,7 @@ flowchart TD
     Enough{"5件以上あるか"}
     Select["最大20件を選択"]
     Batch["5件の記事本文を個別取得"]
-    Call["5件を1回のOpenAI呼び出しへ渡す"]
+    Call["5件を1回のGemini呼び出しへ渡す"]
     Validate["articleIdごとに応答を検証"]
     More{"次の5件があるか<br/>最大4呼び出し"}
     Result["処理件数と残件数を返す"]
@@ -128,7 +128,7 @@ flowchart TD
 
 ## 一括判定・要約
 
-1回のOpenAI呼び出しで、5件すべての実装候補判定と、候補記事の技術要約を生成します。
+1回のGemini呼び出しで、5件すべての実装候補判定と、候補記事の技術要約を生成します。
 
 ```json
 {
@@ -149,7 +149,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Response["OpenAI応答"]
+    Response["Gemini応答"]
     Match{"対象articleIdの結果が<br/>ちょうど1件か"}
     Valid{"候補記事の要約項目が<br/>すべてあるか"}
     Candidate{"実装候補か"}
@@ -176,11 +176,11 @@ flowchart TD
 API呼び出し自体が失敗した場合は、その5件すべてを失敗として扱います。部分的な応答欠落や
 不正な要約は、該当記事だけを失敗として扱います。既存技術トピックとの照合・統合は行いません。
 
-## OpenAIキャッシュ
+## Geminiキャッシュ
 
 タスク名、モデル、最大出力トークン数、プロンプトハッシュから `cacheKey` を作ります。
 一致する `OpenAiCache` があればAPIを呼ばず、キャッシュJSONを返します。API利用・
-キャッシュヒットのどちらも `OpenAiUsage` に記録します。
+キャッシュヒットのどちらも、互換性のため旧シート名を維持している `OpenAiUsage` に記録します。
 
 再試行回数をAI入力に含めるため、失敗後の再試行は異なるキャッシュキーになります。
 
@@ -197,7 +197,7 @@ UIは同時に1操作だけ実行し、処理中は他の操作を無効化し�
 
 ## 保持期間メンテナンス
 
-技術トピック、関連出典、対象収集記事、OpenAIキャッシュ、OpenAI利用記録を保持期間に従って
+技術トピック、関連出典、対象収集記事、Geminiキャッシュ、Gemini利用記録を保持期間に従って
 物理削除します。デフォルトは技術トピック365日、未公開記事90日、キャッシュ30日、
 利用記録180日です。
 
