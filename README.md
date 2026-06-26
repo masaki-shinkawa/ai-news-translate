@@ -207,11 +207,7 @@ node scripts/env-push.mjs --list-keys
    npm run clasp:deploy
    ```
 
-   This updates the fixed web app deployment so the `/exec` URL stays stable:
-
-   ```text
-   https://script.google.com/macros/s/AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw/exec
-   ```
+   This updates the fixed web app deployment configured in the npm script.
 
 The build step bundles server TypeScript to `dist/Code.js` and injects client CSS/TypeScript into `dist/index.html`.
 
@@ -225,12 +221,10 @@ Recommended one-command deploy:
 scripts\deploy.cmd
 ```
 
-Equivalent manual steps:
+Equivalent npm command:
 
 ```bat
-npm.cmd run verify
-npx.cmd clasp push --force
-npx.cmd clasp deploy --deploymentId AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw
+npm.cmd run clasp:deploy
 npx.cmd clasp deployments
 ```
 
@@ -239,4 +233,4 @@ Important checks:
 - `npm run verify` must run both TypeScript checks and the production client build.
 - `clasp push --force` is intentional because manifest changes can be skipped by normal push.
 - `clasp deployments` must show the fixed `/exec` deployment ID at the new version.
-- Verify the public `/exec` URL in a browser after deploy, not only the local `dist/index.html`.
+- Verify the deployed web app URL in a browser after deploy, not only the local `dist/index.html`.

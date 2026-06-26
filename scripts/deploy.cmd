@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set DEPLOYMENT_ID=AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw
+set DEPLOYMENT_ID=AKfycby6-yJbXLd4AEEWGrUgLkghwgavWXHlZoMlFPCjy3l1SpwFtQhp4mVSEk-dAKc246AIIw
 
 call npm.cmd run verify
 if errorlevel 1 exit /b %errorlevel%

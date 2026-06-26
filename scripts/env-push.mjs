@@ -5,7 +5,7 @@ import path from "node:path";
 const root = process.cwd();
 const envPath = path.join(root, ".env");
 const webAppUrl =
-  "https://script.google.com/macros/s/AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw/exec";
+  "https://script.google.com/macros/s/AKfycby6-yJbXLd4AEEWGrUgLkghwgavWXHlZoMlFPCjy3l1SpwFtQhp4mVSEk-dAKc246AIIw/exec";
 const syncTokenKey = "ENV_SYNC_TOKEN";
 
 const syncableKeys = new Set([

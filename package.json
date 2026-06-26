@@ -11,12 +11,14 @@
     "clasp:login": "clasp login",
     "clasp:create": "clasp create --type webapp --rootDir dist",
     "clasp:push": "npm run verify && clasp push --force",
-    "clasp:deploy": "npm run verify && clasp push --force && clasp deploy --deploymentId AKfycbzVi_3-7LnbHR0xyckS1hZnuFk9ZZ8ROJt-erhmQ14L-onaNMFbSLEVO8cuQ7C2nEQmYw",
+    "clasp:deploy": "npm run verify && clasp push --force && clasp deploy --deploymentId AKfycby6-yJbXLd4AEEWGrUgLkghwgavWXHlZoMlFPCjy3l1SpwFtQhp4mVSEk-dAKc246AIIw",
     "env:push": "node scripts/env-push.mjs"
   },
   "devDependencies": {
     "@google/clasp": "^3.0.6-alpha",
     "@types/google-apps-script": "^1.0.100",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.0"
   },
