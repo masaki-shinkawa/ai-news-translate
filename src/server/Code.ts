@@ -113,6 +113,13 @@ type OpenAiUsageRow = {
   createdAt: string;
 };
 
+class GeminiRateLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GeminiRateLimitError";
+  }
+}
+
 type ScriptPropertiesSyncResult = {
   updated: number;
   deleted: number;
@@ -613,6 +620,12 @@ function runAiProcessingBatchLocked(result: AiProcessingBatchResult): AiProcessi
         result.processed += 1;
       });
     } catch (error) {
+      if (isGeminiRateLimitError(error)) {
+        result.stoppedEarly = true;
+        result.stopReason = errorMessage(error);
+        break;
+      }
+
       batch.forEach((article) => {
         markAiProcessingFailure(articleTable, article, errorMessage(error));
         result.failed += 1;
@@ -1385,44 +1398,39 @@ function callGeminiJson(task: string, prompt: string, model: string, maxOutputTo
         ],
         generationConfig: {
           maxOutputTokens,
-          responseFormat: [
-            {
-              type: "text",
-              mimeType: "application/json",
-              schema: {
-                type: "object",
-                properties: {
-                  results: {
-                    type: "array",
-                    items: {
-                      type: "object",
-                      properties: {
-                        articleId: { type: "string" },
-                        isImplementationCandidate: { type: "boolean" },
-                        candidateReason: { type: "string" },
-                        title: { type: "string" },
-                        summary: { type: "string" },
-                        implementationIdea: { type: "string" },
-                        entryPoint: { type: "string" },
-                        cautions: { type: "string" }
-                      },
-                      required: [
-                        "articleId",
-                        "isImplementationCandidate",
-                        "candidateReason",
-                        "title",
-                        "summary",
-                        "implementationIdea",
-                        "entryPoint",
-                        "cautions"
-                      ]
-                    }
-                  }
-                },
-                required: ["results"]
-              },
-            }
-          ]
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "object",
+            properties: {
+              results: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    articleId: { type: "string" },
+                    isImplementationCandidate: { type: "boolean" },
+                    candidateReason: { type: "string" },
+                    title: { type: "string" },
+                    summary: { type: "string" },
+                    implementationIdea: { type: "string" },
+                    entryPoint: { type: "string" },
+                    cautions: { type: "string" }
+                  },
+                  required: [
+                    "articleId",
+                    "isImplementationCandidate",
+                    "candidateReason",
+                    "title",
+                    "summary",
+                    "implementationIdea",
+                    "entryPoint",
+                    "cautions"
+                  ]
+                }
+              }
+            },
+            required: ["results"]
+          }
         }
       })
     }
@@ -1431,6 +1439,10 @@ function callGeminiJson(task: string, prompt: string, model: string, maxOutputTo
   const body = response.getContentText();
 
   if (code < 200 || code >= 300) {
+    if (code === 429) {
+      throw new GeminiRateLimitError(`Gemini API failed: HTTP ${code} ${body.slice(0, 500)}`);
+    }
+
     throw new Error(`Gemini API failed: HTTP ${code} ${body.slice(0, 500)}`);
   }
 
@@ -1801,6 +1813,11 @@ function nowIso(): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isGeminiRateLimitError(error: unknown): boolean {
+  return error instanceof GeminiRateLimitError ||
+    (error instanceof Error && error.message.startsWith("Gemini API failed: HTTP 429"));
 }
 
 function jsonOutput(value: unknown): GoogleAppsScript.Content.TextOutput {

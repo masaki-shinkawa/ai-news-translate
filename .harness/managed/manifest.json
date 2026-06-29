@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "templateCommit": "0331fc8450ce1aebf6d7a7579c6a7a3c71e4a4fb",
+  "tool": "codex",
+  "harnessKind": "single",
+  "managedProfile": "typescript-node",
+  "managedFiles": [
+    {
+      "path": ".codex/hooks/harness/post_tool_use_drift.py",
+      "sha256": "26a91807ad4e32155b92dc18ababf4deafb92b0be2c643e0a34d7a0777cc37b1"
+    },
+    {
+      "path": ".codex/hooks/harness/pre_tool_use_policy.py",
+      "sha256": "a161ff23300b597cef35d73124496a11545e26ff221bcb592de3573726cf4df7"
+    },
+    {
+      "path": ".harness/managed/profiles/generic/verify.sh",
+      "sha256": "87162366678170e8088a006c85f7ee3999774e0cd433bc3ae6d0863e1208e6db"
+    },
+    {
+      "path": ".harness/managed/profiles/go-module/verify.sh",
+      "sha256": "2064946d6d691687e677b15587da6c2ad4b0af4c4156ab095d4ca5b47fe02ba0"
+    },
+    {
+      "path": ".harness/managed/profiles/php-laravel/verify.sh",
+      "sha256": "f6d98378d06d7bc0b8a3d4125b536bb06046b9648ab96985a595b31b3b31c9c1"
+    },
+    {
+      "path": ".harness/managed/profiles/python-ruff-pytest/verify.sh",
+      "sha256": "80d0848fd167c9b9ca412f2aed14448211525a8dff2ec1164f06043caefb2f2e"
+    },
+    {
+      "path": ".harness/managed/profiles/terraform/verify.sh",
+      "sha256": "b783ae302062fb8c1d9ab6bc521e34cb1ca35b4ae007ff551517ca8b34af00d8"
+    },
+    {
+      "path": ".harness/managed/profiles/typescript-nextjs/verify.sh",
+      "sha256": "74322762c1b789ff9f1c0142f7231683af9a30c3d03848ac7a6fda36d63d8b3e"
+    },
+    {
+      "path": ".harness/managed/profiles/typescript-node/verify.sh",
+      "sha256": "13e03b6a4d3111539fdcf860bceff22976616b195438c0a57fd3265113104c9d"
+    },
+    {
+      "path": ".harness/managed/profiles/typescript-vite-react/verify.sh",
+      "sha256": "74322762c1b789ff9f1c0142f7231683af9a30c3d03848ac7a6fda36d63d8b3e"
+    },
+    {
+      "path": "scripts/verify.sh",
+      "sha256": "ffbb723adf35b3d32c7f621a600ccab66739c633fbeaaa8ec86e4f5f7efa1f0d"
+    }
+  ],
+  "managedBlocks": [
+    {
+      "path": "AGENTS.md",
+      "name": "MANAGED",
+      "sha256": "eb099a76bcd83080a7e3aa8aa4acb8b531cb3ca6feb6e84addcb07b6d3f57df9"
+    }
+  ],
+  "managedHookEntries": [
+    {
+      "event": "PostToolUse",
+      "commandPath": ".codex/hooks/harness/post_tool_use_drift.py",
+      "sha256": "a2a0745d1bf2c66e13997a188df3b73dab1b1403a413abf4b46636bf40db3d63"
+    },
+    {
+      "event": "PreToolUse",
+      "commandPath": ".codex/hooks/harness/pre_tool_use_policy.py",
+      "sha256": "f37e59b378056967f22ebfb114ba4cd95885b653463c2f86446eb74b537f26ae"
+    }
+  ]
+}
