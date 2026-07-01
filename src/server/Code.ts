@@ -50,6 +50,7 @@ type TechTopicRow = {
   cautions: string;
   candidateReason: string;
   implementationEntry: string;
+  technologyTags: string;
   primarySourceUrl: string;
   sourceCount: number;
   createdAt: string;
@@ -68,6 +69,11 @@ type TopicSourceRow = {
   createdAt: string;
 };
 
+type TopicWithSources = Omit<TechTopicRow, "technologyTags"> & {
+  technologyTags: string[];
+  sources: TopicSourceRow[];
+};
+
 type FeedInput = {
   feedId?: string;
   displayName?: string;
@@ -78,6 +84,7 @@ type FeedInput = {
 
 type AiArticleResult = {
   articleId: string;
+  isAiRelated: boolean | null;
   isImplementationCandidate: boolean | null;
   candidateReason: string;
   title: string;
@@ -85,6 +92,14 @@ type AiArticleResult = {
   implementationIdea: string;
   entryPoint: string;
   cautions: string;
+  technologyTags: string[];
+};
+
+type TopicPublishability = {
+  publishable: boolean;
+  unpublishedReason: UnpublishedReason | "";
+  candidateReason: string;
+  implementationEntry: string;
 };
 
 type OpenAiCacheRow = {
@@ -179,7 +194,8 @@ const HEADERS = {
     "primarySourceUrl",
     "sourceCount",
     "createdAt",
-    "updatedAt"
+    "updatedAt",
+    "technologyTags"
   ],
   [SHEETS.sources]: [
     "topicId",
@@ -227,7 +243,82 @@ const DEFAULT_AI_RSS_SUMMARY_MAX_CHARS = 1200;
 const DEFAULT_AI_SUMMARIZER_ARTICLE_TEXT_MAX_CHARS = 10000;
 const DEFAULT_GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS = 4500;
 const MAX_RETRY_COUNT = 3;
+const MAX_TECHNOLOGY_TAGS = 5;
+const MAX_TECHNOLOGY_TAG_LENGTH = 40;
 const DEFAULT_COLLECTION_MAX_RUNTIME_MS = 90 * 1000;
+const AI_TECHNOLOGY_SIGNAL_PATTERNS = [
+  /\bai\b/i,
+  /\bartificial intelligence\b/i,
+  /\bgenerative ai\b/i,
+  /\bgenai\b/i,
+  /\bmachine learning\b/i,
+  /\bdeep learning\b/i,
+  /\bneural network(s)?\b/i,
+  /\bllm(s)?\b/i,
+  /\blarge language model(s)?\b/i,
+  /\blanguage model(s)?\b/i,
+  /\bfoundation model(s)?\b/i,
+  /\bmultimodal\b/i,
+  /\btransformer(s)?\b/i,
+  /\bdiffusion model(s)?\b/i,
+  /\bfine[- ]?tun(e|ing|ed)\b/i,
+  /\bembedding(s)?\b/i,
+  /\bvector search\b/i,
+  /\bvector database\b/i,
+  /\brag\b/i,
+  /\bretrieval[- ]augmented generation\b/i,
+  /\bprompt engineering\b/i,
+  /\btool calling\b/i,
+  /\bfunction calling\b/i,
+  /\bmodel context protocol\b/i,
+  /\bmcp\b/i,
+  /\bopenai\b/i,
+  /\bchatgpt\b/i,
+  /\bgpt[-\w.]*/i,
+  /\banthropic\b/i,
+  /\bclaude\b/i,
+  /\bgemini\b/i,
+  /\bdeepmind\b/i,
+  /\bmistral\b/i,
+  /\bcohere\b/i,
+  /\bperplexity\b/i,
+  /\bhugging ?face\b/i,
+  /\blangchain\b/i,
+  /\blanggraph\b/i,
+  /\bllamaindex\b/i,
+  /\bllama\b/i,
+  /\bvllm\b/i,
+  /\bollama\b/i,
+  /\bopenrouter\b/i,
+  /\bvertex ai\b/i,
+  /\bamazon bedrock\b/i,
+  /\bgithub copilot\b/i,
+  /\bcopilot chat\b/i,
+  /\bcursor\b/i,
+  /生成AI/i,
+  /人工知能/i,
+  /機械学習/i,
+  /深層学習/i,
+  /ニューラルネット/i,
+  /大規模言語モデル/i,
+  /言語モデル/i,
+  /基盤モデル/i,
+  /マルチモーダル/i,
+  /拡散モデル/i,
+  /ファインチューニング/i,
+  /埋め込み/i,
+  /ベクトル検索/i,
+  /ベクトルデータベース/i,
+  /検索拡張生成/i,
+  /プロンプトエンジニアリング/i,
+  /ツール呼び出し/i,
+  /関数呼び出し/i,
+  /モデルコンテキストプロトコル/i,
+  /AIエージェント/i,
+  /画像生成/i,
+  /音声認識/i,
+  /音声合成/i
+];
 const DEFAULT_COLLECTION_MAX_FEEDS_PER_RUN = 10;
 const DEFAULT_COLLECTION_MAX_ITEMS_PER_RUN = 100;
 const DEFAULT_AI_PROCESSING_MAX_RUNTIME_MS = 5 * 60 * 1000;
@@ -590,17 +681,17 @@ function runAiProcessingBatchLocked(result: AiProcessingBatchResult): AiProcessi
         }
 
         const aiResult = matches[0];
+        const input = inputs.find((candidate) => candidate.article.articleId === article.articleId);
+        const publishability = evaluateTopicPublishability(article, aiResult, input?.articleText || "");
 
-        if (!aiResult.isImplementationCandidate) {
+        if (!publishability.publishable) {
           saveArticleState(articleTable, article, {
             status: "unpublished",
-            unpublishedReason: inputs.find((input) => input.article.articleId === article.articleId)?.articleText
-              ? "not_implementation_candidate"
-              : "insufficient_information",
+            unpublishedReason: publishability.unpublishedReason,
             failureCount: 0,
             lastFailureReason: "",
-            candidateReason: aiResult.candidateReason,
-            implementationEntry: aiResult.entryPoint
+            candidateReason: publishability.candidateReason,
+            implementationEntry: publishability.implementationEntry
           });
           result.unpublished += 1;
           result.processed += 1;
@@ -751,22 +842,24 @@ function listTopics(query = "") {
   const sources = tableFor<TopicSourceRow>(SHEETS.sources).readAll();
 
   return topics
+    .map((topic) => ({
+      ...topic,
+      technologyTags: normalizeTechnologyTags(topic.technologyTags),
+      sources: sources
+        .filter((source) => source.topicId === topic.topicId)
+        .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1))
+    }))
+    .filter((topic) => hasAiTechnologySignalForTopic(topic))
     .filter((topic) => {
       if (!loweredQuery) {
         return true;
       }
-      return [topic.title, topic.summary, topic.implementationIdea, topic.entryPoint]
+      return [topic.title, topic.summary, topic.implementationIdea, topic.entryPoint, ...topic.technologyTags]
         .map((value) => textFromAiValue(value, ""))
         .join("\n")
         .toLowerCase()
         .includes(loweredQuery);
     })
-    .map((topic) => ({
-      ...topic,
-      sources: sources
-        .filter((source) => source.topicId === topic.topicId)
-        .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1))
-    }))
     .sort((a, b) => (a.topicDate < b.topicDate ? 1 : -1));
 }
 
@@ -1248,15 +1341,19 @@ function processArticleBatch(
   }));
   const prompt = [
     "あなたはAI関連技術情報をWebエンジニア向けに選別し、日本語の技術要約を作る処理器です。",
-    "入力された各収集記事について、Webエンジニアが数時間から数日で試せる実装入口があるかを判定してください。",
-    "資金調達、人事、業績、一般的な業界論だけの記事は実装候補ではありません。",
-    "実装候補ではない記事も必ずarticleIdと判定理由を返し、要約項目は空文字にしてください。",
+    "入力された各収集記事について、最初に記事の主題がAI関連技術かをisAiRelatedで判定してください。",
+    "AI関連技術とは、AI/機械学習/生成AI/LLM/モデル推論/RAG/AIエージェント/AI API・SDK/AI開発ツール/MLOpsなど、WebエンジニアがAI機能の実装や検証に使える技術です。",
+    "AI関連ではない一般的なWeb開発、クラウド、セキュリティ、SaaS、データベース、ビジネス、資金調達、人事、業績、業界論だけの記事は必ずisAiRelated=falseかつisImplementationCandidate=falseにしてください。",
+    "isAiRelated=trueの記事だけ、Webエンジニアが数時間から数日で試せる実装入口があるかをisImplementationCandidateで判定してください。",
+    "実装候補ではない記事も必ずarticleId、isAiRelated、isImplementationCandidate、判定理由、空のtechnologyTagsを返し、要約項目は空文字にしてください。",
     "実装候補の記事は、全文翻訳ではなく、何が新しいか、何を作れるか、試すための入口、注意点を日本語で整理してください。",
+    "technologyTagsには、記事の主題に直接関係する具体的な技術、フレームワーク、言語、クラウド、API、SDK、ライブラリ、モデル、開発ツール、サービス名を最大5件入れてください。例: Next.js, Django, AWS, OpenAI API, LangChain。",
+    "technologyTagsには一般語のAI、機械学習、技術、サービス、APIだけを単独で入れず、表記は公式名に近い短い英数字または日本語名にしてください。",
     "titleは内容が分かる短い日本語タイトルにし、固有名詞や製品名は英語のままで構いません。",
     "cautionsで特筆すべき注意点がない場合は「現時点で特筆すべき注意点は見つからない」としてください。",
     "入力されたarticleIdを変更せず、各articleIdを重複なく1回ずつresultsに含めてください。",
     "次のJSON形式だけを返してください。",
-    '{"results":[{"articleId":"...","isImplementationCandidate":true,"candidateReason":"...","title":"...","summary":"...","implementationIdea":"...","entryPoint":"...","cautions":"..."}]}',
+    '{"results":[{"articleId":"...","isAiRelated":true,"isImplementationCandidate":true,"candidateReason":"...","title":"...","summary":"...","implementationIdea":"...","entryPoint":"...","cautions":"...","technologyTags":["Next.js","AWS"]}]}',
     "",
     `収集記事: ${JSON.stringify(articles)}`
   ].join("\n");
@@ -1278,6 +1375,12 @@ function normalizeAiArticleResult(value: unknown): AiArticleResult {
   const record = objectValue(value);
   return {
     articleId: String(record.articleId || ""),
+    isAiRelated:
+      record.isAiRelated === true
+        ? true
+        : record.isAiRelated === false
+          ? false
+          : null,
     isImplementationCandidate:
       record.isImplementationCandidate === true
         ? true
@@ -1289,7 +1392,8 @@ function normalizeAiArticleResult(value: unknown): AiArticleResult {
     summary: textFromAiValue(record.summary, ""),
     implementationIdea: textFromAiValue(record.implementationIdea, ""),
     entryPoint: textFromAiValue(record.entryPoint, ""),
-    cautions: textFromAiValue(record.cautions, "")
+    cautions: textFromAiValue(record.cautions, ""),
+    technologyTags: normalizeTechnologyTags(record.technologyTags)
   };
 }
 
@@ -1298,8 +1402,13 @@ function isValidAiArticleResult(result: AiArticleResult | undefined): result is 
     !result ||
     !result.articleId ||
     !result.candidateReason ||
+    result.isAiRelated === null ||
     result.isImplementationCandidate === null
   ) {
+    return false;
+  }
+
+  if (!result.isAiRelated && result.isImplementationCandidate) {
     return false;
   }
 
@@ -1314,6 +1423,147 @@ function isValidAiArticleResult(result: AiArticleResult | undefined): result is 
     result.entryPoint &&
     result.cautions
   );
+}
+
+function evaluateTopicPublishability(
+  article: CollectedArticleRow,
+  aiResult: AiArticleResult,
+  articleText: string
+): TopicPublishability {
+  if (aiResult.isAiRelated !== true) {
+    return {
+      publishable: false,
+      unpublishedReason: "not_implementation_candidate",
+      candidateReason: aiResult.candidateReason || "AI関連技術ではないため公開対象外です。",
+      implementationEntry: ""
+    };
+  }
+
+  if (aiResult.isImplementationCandidate !== true) {
+    return {
+      publishable: false,
+      unpublishedReason: articleText ? "not_implementation_candidate" : "insufficient_information",
+      candidateReason: aiResult.candidateReason,
+      implementationEntry: aiResult.entryPoint
+    };
+  }
+
+  if (!hasAiTechnologySignal(article, aiResult, articleText)) {
+    return {
+      publishable: false,
+      unpublishedReason: "not_implementation_candidate",
+      candidateReason: "AI関連技術として確認できる具体的な記述が不足しているため公開対象外です。",
+      implementationEntry: aiResult.entryPoint
+    };
+  }
+
+  return {
+    publishable: true,
+    unpublishedReason: "",
+    candidateReason: aiResult.candidateReason,
+    implementationEntry: aiResult.entryPoint
+  };
+}
+
+function hasAiTechnologySignal(article: CollectedArticleRow, aiResult: AiArticleResult, articleText: string): boolean {
+  const text = [
+    article.title,
+    article.rssSummary,
+    articleText,
+    article.canonicalUrl,
+    article.feedDisplayName,
+    aiResult.title,
+    aiResult.summary,
+    aiResult.implementationIdea,
+    aiResult.entryPoint,
+    aiResult.candidateReason,
+    ...aiResult.technologyTags
+  ].join("\n");
+
+  return AI_TECHNOLOGY_SIGNAL_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function hasAiTechnologySignalForTopic(topic: TopicWithSources): boolean {
+  const text = [
+    topic.title,
+    topic.summary,
+    topic.implementationIdea,
+    topic.entryPoint,
+    topic.cautions,
+    topic.candidateReason,
+    topic.implementationEntry,
+    ...topic.technologyTags,
+    topic.primarySourceUrl,
+    ...topic.sources.flatMap((source) => [
+      source.title,
+      source.canonicalUrl,
+      source.feedDisplayName
+    ])
+  ].join("\n");
+
+  return AI_TECHNOLOGY_SIGNAL_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function normalizeTechnologyTags(value: unknown): string[] {
+  const values = technologyTagValues(value);
+  const seen = new Set<string>();
+  const tags: string[] = [];
+
+  for (const value of values) {
+    const tag = value.replace(/\s+/g, " ").trim();
+
+    if (!tag || tag.length > MAX_TECHNOLOGY_TAG_LENGTH) {
+      continue;
+    }
+
+    const key = tag.toLowerCase();
+
+    if (seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    tags.push(tag);
+
+    if (tags.length >= MAX_TECHNOLOGY_TAGS) {
+      break;
+    }
+  }
+
+  return tags;
+}
+
+function technologyTagValues(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((item) => textFromAiValue(item, "")).filter(Boolean);
+  }
+
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+
+    if (!trimmed) {
+      return [];
+    }
+
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) => textFromAiValue(item, "")).filter(Boolean);
+        }
+      } catch (error) {
+        // Fall through to delimiter-based parsing.
+      }
+    }
+
+    return trimmed
+      .split(/[\n,、]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  return [];
 }
 
 function textFromAiValue(value: unknown, fallback: string): string {
@@ -1408,23 +1658,30 @@ function callGeminiJson(task: string, prompt: string, model: string, maxOutputTo
                   type: "object",
                   properties: {
                     articleId: { type: "string" },
+                    isAiRelated: { type: "boolean" },
                     isImplementationCandidate: { type: "boolean" },
                     candidateReason: { type: "string" },
                     title: { type: "string" },
                     summary: { type: "string" },
                     implementationIdea: { type: "string" },
                     entryPoint: { type: "string" },
-                    cautions: { type: "string" }
+                    cautions: { type: "string" },
+                    technologyTags: {
+                      type: "array",
+                      items: { type: "string" }
+                    }
                   },
                   required: [
                     "articleId",
+                    "isAiRelated",
                     "isImplementationCandidate",
                     "candidateReason",
                     "title",
                     "summary",
                     "implementationIdea",
                     "entryPoint",
-                    "cautions"
+                    "cautions",
+                    "technologyTags"
                   ]
                 }
               }
@@ -1578,6 +1835,7 @@ function createTopic(article: CollectedArticleRow, aiResult: AiArticleResult): v
     cautions: aiResult.cautions,
     candidateReason: aiResult.candidateReason,
     implementationEntry: aiResult.entryPoint,
+    technologyTags: JSON.stringify(aiResult.technologyTags),
     primarySourceUrl,
     sourceCount: 1,
     createdAt: now,

@@ -68,6 +68,7 @@ Google スプレッドシートに次のシートを持ちます。
 - `title`
 - `summary`
 - `implementationIdea`
+- `technologyTags`
 - 一次出典リンク
 - 出典リンク数
 

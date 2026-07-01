@@ -38,6 +38,7 @@ type Topic = {
   cautions: unknown;
   candidateReason: unknown;
   implementationEntry: unknown;
+  technologyTags: unknown;
   primarySourceUrl: string;
   sourceCount: number;
   sources: TopicSource[];
@@ -344,7 +345,7 @@ function App(): React.ReactElement {
             <input
               type="search"
               value={query}
-              placeholder="タイトル、要約、実装案、試す入口"
+              placeholder="タイトル、要約、実装案、試す入口、技術タグ"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleSearchKeyDown}
             />
@@ -459,11 +460,22 @@ function TopicList({ topics }: { topics: Topic[] }): React.ReactElement {
 }
 
 function TopicItem({ topic }: { topic: Topic }): React.ReactElement {
+  const tags = technologyTags(topic.technologyTags);
+
   return (
     <details className="topic">
       <summary className="topic-summary">
         <span className="date">{formatDate(topic.topicDate)}</span>
-        <strong>{displayText(topic.title)}</strong>
+        <span className="topic-title-block">
+          <strong>{displayText(topic.title)}</strong>
+          {tags.length ? (
+            <span className="tag-list" aria-label="関連技術タグ">
+              {tags.map((tag) => (
+                <span className="tag" key={tag}>{tag}</span>
+              ))}
+            </span>
+          ) : null}
+        </span>
         <span className="source-count">出典 {Number(topic.sourceCount || topic.sources.length)} 件</span>
       </summary>
       <div className="topic-body">
@@ -615,6 +627,36 @@ function sourceTypeLabel(value: SourceType): string {
     default:
       return String(value || "");
   }
+}
+
+function technologyTags(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map(displayText).map((tag) => tag.trim()).filter(Boolean).slice(0, 5);
+  }
+
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+
+    if (!trimmed) {
+      return [];
+    }
+
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+
+        if (Array.isArray(parsed)) {
+          return parsed.map(displayText).map((tag) => tag.trim()).filter(Boolean).slice(0, 5);
+        }
+      } catch (error) {
+        return [];
+      }
+    }
+
+    return trimmed.split(/[\n,、]/).map((tag) => tag.trim()).filter(Boolean).slice(0, 5);
+  }
+
+  return [];
 }
 
 function displayText(value: unknown): string {

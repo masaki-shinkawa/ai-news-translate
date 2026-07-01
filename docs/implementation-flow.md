@@ -128,20 +128,23 @@ flowchart TD
 
 ## 一括判定・要約
 
-1回のGemini呼び出しで、5件すべての実装候補判定と、候補記事の技術要約を生成します。
+1回のGemini呼び出しで、5件すべてについてAI関連技術かどうか、実装候補かどうか、
+候補記事の技術要約を生成します。
 
 ```json
 {
   "results": [
     {
       "articleId": "...",
+      "isAiRelated": true,
       "isImplementationCandidate": true,
       "candidateReason": "...",
       "title": "...",
       "summary": "...",
       "implementationIdea": "...",
       "entryPoint": "...",
-      "cautions": "..."
+      "cautions": "...",
+      "technologyTags": ["Next.js", "AWS"]
     }
   ]
 }
@@ -152,6 +155,8 @@ flowchart TD
     Response["Gemini応答"]
     Match{"対象articleIdの結果が<br/>ちょうど1件か"}
     Valid{"候補記事の要約項目が<br/>すべてあるか"}
+    AiRelated{"AI関連技術か"}
+    AiSignal{"AI関連の具体的記述があるか"}
     Candidate{"実装候補か"}
     Unpublished["unpublished<br/>非候補または情報不足"]
     Topic["TechTopicsを作成<br/>TopicSourcesを追加"]
@@ -165,16 +170,25 @@ flowchart TD
     Match -- "いいえ" --> Failure
     Match -- "はい" --> Valid
     Valid -- "いいえ" --> Failure
-    Valid -- "はい" --> Candidate
+    Valid -- "はい" --> AiRelated
+    AiRelated -- "いいえ" --> Unpublished
+    AiRelated -- "はい" --> Candidate
     Candidate -- "いいえ" --> Unpublished
-    Candidate -- "はい" --> Topic --> Published
+    Candidate -- "はい" --> AiSignal
+    AiSignal -- "いいえ" --> Unpublished
+    AiSignal -- "はい" --> Topic --> Published
     Failure --> Retry
     Retry -- "はい" --> Pending
     Retry -- "いいえ" --> AiFailed
 ```
 
 API呼び出し自体が失敗した場合は、その5件すべてを失敗として扱います。部分的な応答欠落や
-不正な要約は、該当記事だけを失敗として扱います。既存技術トピックとの照合・統合は行いません。
+不正な要約、AI関連ではない記事を実装候補とする矛盾応答は、該当記事だけを失敗として扱います。
+候補応答でもAI関連技術として確認できる具体的な記述がなければ公開せず、既存技術トピックとの
+照合・統合は行いません。
+
+候補記事では、記事の主題に直接関係する具体的な技術名を`technologyTags`として最大5件保存します。
+非候補記事の`technologyTags`は空配列として扱います。
 
 ## Geminiキャッシュ
 
@@ -194,6 +208,10 @@ Feedsタブの手動操作は次のとおりです。
 - `トリガー設定`: 2つの10分トリガーと週次メンテナンスを設定
 
 UIは同時に1操作だけ実行し、処理中は他の操作を無効化します。
+
+トピック一覧取得時は、既存データも含めてAI関連技術として確認できる具体的な記述がある
+トピックだけを返します。このフィルタは表示用で、スプレッドシート上の既存行は削除しません。
+`technologyTags`は一覧内でチップ表示し、キーワード検索の対象にも含めます。
 
 ## 保持期間メンテナンス
 

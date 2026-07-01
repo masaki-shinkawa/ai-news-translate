@@ -95,7 +95,7 @@ RSS収集バッチは10分ごとに実行する。RSSに残っている直近記
 
 判定はGemini APIで完全自動化する。管理者による承認や除外運用は置かない。
 
-サービス側の判定基準はカテゴリではなく、Webエンジニアが試せる実装入口があるかどうかに置く。対象分野の細かい選定は管理フィードの登録内容に委ねる。
+サービス側の判定基準は、AI関連技術であることと、Webエンジニアが試せる実装入口があることの両方に置く。AI関連ではない一般的なWeb開発、クラウド、セキュリティ、SaaS、データベース、ビジネス、資金調達、人事、業績、業界論だけの記事は公開技術トピックにしない。
 
 判定と技術要約生成は1回のGemini API呼び出しで行う。1回に5件の収集記事を渡し、各記事の候補判定と、候補記事の技術要約を同時に返させる。
 
@@ -110,19 +110,25 @@ Gemini APIの応答はJSON形式で固定する。
   "results": [
     {
       "articleId": "...",
+      "isAiRelated": true,
       "isImplementationCandidate": true,
       "candidateReason": "...",
       "title": "...",
       "summary": "...",
       "implementationIdea": "...",
       "entryPoint": "...",
-      "cautions": "..."
+      "cautions": "...",
+      "technologyTags": ["Next.js", "AWS"]
     }
   ]
 }
 ```
 
-各入力`articleId`を重複なく1回返す。非候補では要約項目を空文字にする。対応結果の欠落、重複、不正な候補要約はその収集記事だけをAI処理失敗として扱う。API呼び出し自体が失敗した場合は、対象5件すべてをAI処理失敗として扱う。
+各入力`articleId`を重複なく1回返す。AI関連ではない記事は`isAiRelated=false`かつ`isImplementationCandidate=false`にする。非候補では要約項目を空文字にし、`technologyTags`は空配列にする。対応結果の欠落、重複、不正な候補要約、`isAiRelated=false`かつ`isImplementationCandidate=true`の矛盾応答は、その収集記事だけをAI処理失敗として扱う。API呼び出し自体が失敗した場合は、対象5件すべてをAI処理失敗として扱う。
+
+候補記事の`technologyTags`は、記事の主題に直接関係する具体的な技術、フレームワーク、言語、クラウド、API、SDK、ライブラリ、モデル、開発ツール、サービス名を最大5件保存する。例: `Next.js`, `Django`, `AWS`, `OpenAI API`, `LangChain`。
+
+Geminiが候補と判定した場合でも、記事情報または生成要約内にAI関連技術として確認できる具体的な記述がない場合は、公開技術トピックを作らず`unpublished / not_implementation_candidate`として保存する。
 
 `cautions`で特筆すべき注意点が見つからない場合は、「現時点で特筆すべき注意点は見つからない」と明記する。
 
@@ -148,6 +154,8 @@ Gemini APIの応答はJSON形式で固定する。
 
 公開技術トピックには全文翻訳や本文を保存しない。保存・表示する主成果物は技術要約と出典リンク。
 
+一覧表示時は、既存データも含めてトピック本文または出典情報にAI関連技術として確認できる具体的な記述がないものを除外する。除外は表示上のフィルタとし、`TechTopics`の既存行は削除しない。
+
 表示順は`topicDate`の新しい順にする。`topicDate`は技術トピックに紐づく収集記事のうち、最も早い公開日とする。
 
 ### Topic List Fields
@@ -158,12 +166,13 @@ Gemini APIの応答はJSON形式で固定する。
 - `title`
 - `summary`
 - `implementationIdea`
+- `technologyTags`
 - 一次出典リンク
 - 出典リンク数
 
 初期は詳細ページを作らず、一覧内で展開表示する。展開時は`entryPoint`、`cautions`、実装候補理由、全ての出典リンクを表示する。
 
-検索は初期からキーワード検索のみ入れる。対象は`title`、`summary`、`implementationIdea`、`entryPoint`。
+検索は初期からキーワード検索のみ入れる。対象は`title`、`summary`、`implementationIdea`、`entryPoint`、`technologyTags`。
 
 ## Feed Management UI
 

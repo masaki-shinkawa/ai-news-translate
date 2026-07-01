@@ -250,6 +250,37 @@ h2 {
   font-size: 13px;
 }
 
+.topic-title-block {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.topic-title-block strong {
+  overflow-wrap: anywhere;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid #b8ddcb;
+  border-radius: 999px;
+  background: #eef8f3;
+  color: #245d42;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .topic-body {
   display: grid;
   gap: 18px;
