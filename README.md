@@ -106,7 +106,7 @@ Apps Script のデプロイ設定に加えて、アプリ内でもログイン�
 Apps Script の Script Properties に次の値を設定します。
 
 - `GEMINI_API_KEY`
-- `GEMINI_MODEL_PROCESSOR` (default: `gemini-3.5-flash`)
+- `GEMINI_MODEL_PROCESSOR` (default: `gemini-3.5-flash-lite`)
 - `ALLOWED_EMAIL_DOMAIN`
 - `TOPIC_RETENTION_DAYS`
 - `UNPUBLISHED_ARTICLE_RETENTION_DAYS`

@@ -1368,7 +1368,7 @@ function processArticleBatch(
   const json = callGeminiJson(
     "article_batch",
     prompt,
-    getStringProperty("GEMINI_MODEL_PROCESSOR", "gemini-3.5-flash"),
+    getStringProperty("GEMINI_MODEL_PROCESSOR", "gemini-3.5-flash-lite"),
     getNumberProperty("GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS", DEFAULT_GEMINI_PROCESSOR_MAX_OUTPUT_TOKENS)
   );
 
