@@ -128,10 +128,10 @@ type OpenAiUsageRow = {
   createdAt: string;
 };
 
-class GeminiRateLimitError extends Error {
+class GeminiRetryableApiError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "GeminiRateLimitError";
+    this.name = "GeminiRetryableApiError";
   }
 }
 
@@ -711,7 +711,7 @@ function runAiProcessingBatchLocked(result: AiProcessingBatchResult): AiProcessi
         result.processed += 1;
       });
     } catch (error) {
-      if (isGeminiRateLimitError(error)) {
+      if (isGeminiRetryableApiError(error)) {
         result.stoppedEarly = true;
         result.stopReason = errorMessage(error);
         break;
@@ -1347,6 +1347,14 @@ function processArticleBatch(
     "isAiRelated=trueの記事だけ、Webエンジニアが数時間から数日で試せる実装入口があるかをisImplementationCandidateで判定してください。",
     "実装候補ではない記事も必ずarticleId、isAiRelated、isImplementationCandidate、判定理由、空のtechnologyTagsを返し、要約項目は空文字にしてください。",
     "実装候補の記事は、全文翻訳ではなく、何が新しいか、何を作れるか、試すための入口、注意点を日本語で整理してください。",
+    "出力文はAI関連技術に詳しくないWebエンジニア初学者にも分かる、簡単で具体的な書き方にしてください。",
+    "専門用語を使う場合は、初出でかっこ書きの短い説明を添えてください。例: RAG（検索した情報を使って回答する仕組み）。",
+    "読みやすい日本語表現（主語と述語をはっきりさせ、1文が長くなりすぎないようにする）を維持しつつも、技術的な背景や具体的な仕組みまで省略せずに、十分に詳しく、詳細に説明してください。抽象的な記述を避け、初学者が動作イメージや構築手順を正確に掴める情報量を確保してください。",
+    "summaryは4〜6文（目安として200〜300文字程度）で、何の技術か、なぜ開発者に関係するか、どんな場面で役立つか、および従来技術と比べて何が画期的なのかを詳細に説明してください。",
+    "implementationIdeaは4〜6文（目安として200〜300文字程度）で、初学者が作れそうな具体的な小さい実装例、動かすための大まかな処理フロー、最初に使うAPI・SDK・ツールの具体的な名称や設定方法などを詳しく説明してください。",
+    "entryPointは2〜4文（目安として100〜150文字程度）で、最初に読むべき公式ドキュメントやGitHubリポジトリの名称、試すべき公式サンプル、作るべき最小機能の構築ステップを明確かつ詳細に書いてください。",
+    "cautionsは2〜4文（目安として100〜150文字程度）で、かかる費用（無料枠の有無など）、APIキーの取得方法や制限、必要な権限、生成精度やハルシネーションのリスク、入力データの二次利用やプライバシーに関する注意点など、試す前に気をつけるべきポイントを網羅的かつ詳細に書いてください。",
+    "candidateReasonは2〜3文（目安として80〜120文字程度）で、なぜこれがWebエンジニア初学者にとって実装候補として適しているのかを詳しく説明してください。",
     "technologyTagsには、記事の主題に直接関係する具体的な技術、フレームワーク、言語、クラウド、API、SDK、ライブラリ、モデル、開発ツール、サービス名を最大5件入れてください。例: Next.js, Django, AWS, OpenAI API, LangChain。",
     "technologyTagsには一般語のAI、機械学習、技術、サービス、APIだけを単独で入れず、表記は公式名に近い短い英数字または日本語名にしてください。",
     "titleは内容が分かる短い日本語タイトルにし、固有名詞や製品名は英語のままで構いません。",
@@ -1696,8 +1704,8 @@ function callGeminiJson(task: string, prompt: string, model: string, maxOutputTo
   const body = response.getContentText();
 
   if (code < 200 || code >= 300) {
-    if (code === 429) {
-      throw new GeminiRateLimitError(`Gemini API failed: HTTP ${code} ${body.slice(0, 500)}`);
+    if ([429, 503].includes(code)) {
+      throw new GeminiRetryableApiError(`Gemini API failed: HTTP ${code} ${body.slice(0, 500)}`);
     }
 
     throw new Error(`Gemini API failed: HTTP ${code} ${body.slice(0, 500)}`);
@@ -2073,9 +2081,9 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function isGeminiRateLimitError(error: unknown): boolean {
-  return error instanceof GeminiRateLimitError ||
-    (error instanceof Error && error.message.startsWith("Gemini API failed: HTTP 429"));
+function isGeminiRetryableApiError(error: unknown): boolean {
+  return error instanceof GeminiRetryableApiError ||
+    (error instanceof Error && ["429", "503"].some((code) => error.message.startsWith(`Gemini API failed: HTTP ${code}`)));
 }
 
 function jsonOutput(value: unknown): GoogleAppsScript.Content.TextOutput {

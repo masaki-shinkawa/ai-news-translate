@@ -124,7 +124,9 @@ Gemini APIの応答はJSON形式で固定する。
 }
 ```
 
-各入力`articleId`を重複なく1回返す。AI関連ではない記事は`isAiRelated=false`かつ`isImplementationCandidate=false`にする。非候補では要約項目を空文字にし、`technologyTags`は空配列にする。対応結果の欠落、重複、不正な候補要約、`isAiRelated=false`かつ`isImplementationCandidate=true`の矛盾応答は、その収集記事だけをAI処理失敗として扱う。API呼び出し自体が失敗した場合は、対象5件すべてをAI処理失敗として扱う。
+各入力`articleId`を重複なく1回返す。AI関連ではない記事は`isAiRelated=false`かつ`isImplementationCandidate=false`にする。非候補では要約項目を空文字にし、`technologyTags`は空配列にする。対応結果の欠落、重複、不正な候補要約、`isAiRelated=false`かつ`isImplementationCandidate=true`の矛盾応答は、その収集記事だけをAI処理失敗として扱う。API呼び出し自体が失敗した場合は、対象5件すべてをAI処理失敗として扱う。ただしGemini APIのHTTP 429/503は一時的な失敗として扱い、失敗回数を増やさず次回バッチで再実行する。
+
+実装候補記事の生成文は、AI関連技術に詳しくないWebエンジニア初学者にも分かる文体にする。専門用語は初出で短く補足し、一文を短く、何を試せるかが具体的に分かるように書く。`summary`は2〜4文、`implementationIdea`は2〜4文、`entryPoint`は1〜3文、`cautions`は1〜3文、`candidateReason`は1〜2文を目安にする。
 
 候補記事の`technologyTags`は、記事の主題に直接関係する具体的な技術、フレームワーク、言語、クラウド、API、SDK、ライブラリ、モデル、開発ツール、サービス名を最大5件保存する。例: `Next.js`, `Django`, `AWS`, `OpenAI API`, `LangChain`。
 
@@ -200,7 +202,7 @@ Apps Scriptのデプロイ設定に加えて、アプリ内でもログインユ
 
 ## Retry and Failure Handling
 
-同じバッチ内ではリトライしない。AI呼び出しまたは個別のAI応答検証に失敗した収集記事は`pending`のまま次回バッチで再試行する。再試行上限は3回とし、上限に達した場合は`unpublished / ai_failed`として自動処理対象から外す。
+同じバッチ内ではリトライしない。AI呼び出しまたは個別のAI応答検証に失敗した収集記事は`pending`のまま次回バッチで再試行する。再試行上限は3回とし、上限に達した場合は`unpublished / ai_failed`として自動処理対象から外す。ただしGemini APIのHTTP 429/503は一時的な失敗として扱い、失敗回数を増やさず次回バッチで再実行する。
 
 RSS収集バッチとAI処理バッチは共通のScript Lockを使用する。ロックを取得できないバッチはその回をスキップし、次の10分周期で再実行する。
 
